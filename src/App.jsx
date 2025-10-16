@@ -1,20 +1,80 @@
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
-import LandingPage from './pages/LandingPage';
-import AuthorDashboard from './pages/AuthorDashboard';
-import ReviewerDashboard from './pages/ReviewerDashboard';
-import ReaderPortal from './pages/ReaderPortal';
+// src/App.jsx
+import React, { Suspense, lazy } from "react";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 
-function App() {
+/** Lazy imports (match your filesystem) **/
+const MainPage               = lazy(() => import("./pages/MainPage.jsx"));
+
+// Author
+const AuthorLandingPage      = lazy(() => import("./pages/author/AuthorLandingPage.jsx"));
+const AuthorOrcidCallback    = lazy(() => import("./pages/author/AuthorOrcidCallback.jsx"));
+const AuthorDashboardPage    = lazy(() => import("./pages/author/AuthorDashboardPage.jsx"));
+
+// Reviewer
+const ReviewerLandingPage    = lazy(() => import("./pages/reviewer/ReviewerLandingPage.jsx"));
+
+// Library
+const LibraryLandingPage     = lazy(() => import("./pages/library/LibraryLandingPage.jsx"));
+const LibraryLoginPage       = lazy(() => import("./pages/library/LibraryLoginPage.jsx"));
+const LibraryRegisterPage    = lazy(() => import("./pages/library/LibraryRegisterPage.jsx"));
+const LibraryOnboardingPage  = lazy(() => import("./pages/library/LibraryOnboardingPage.jsx"));
+const VerifyLibraryEmailPage = lazy(() => import("./pages/library/VerifyLibraryEmailPage.jsx"));
+const LibraryDashboardPage   = lazy(() => import("./pages/library/LibraryDashboardPage.jsx"));
+
+// Reader
+const ReaderLandingPage      = lazy(() => import("./pages/reader/ReaderLandingPage.jsx"));
+
+function NotFound() {
+  const loc = useLocation();
   return (
-    <Router>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/author" element={<AuthorDashboard />} />
-        <Route path="/reviewer" element={<ReviewerDashboard />} />
-        <Route path="/library" element={<ReaderPortal />} />
-      </Routes>
-    </Router>
+    <div className="min-h-screen flex items-center justify-center p-8">
+      <div className="max-w-xl text-center">
+        <h1 className="text-2xl font-bold mb-2">Not found</h1>
+        <p className="text-gray-600 mb-6">
+          No route matched: <code>{loc.pathname}</code>
+        </p>
+        <a href="/" className="px-4 py-2 rounded bg-blue-600 text-white">Home</a>
+      </div>
+    </div>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Suspense fallback={<div className="p-8">Loading…</div>}>
+        <Routes>
+          {/* Home */}
+          <Route path="/" element={<MainPage />} />
+
+          {/* Author flow */}
+          <Route path="/author/landing" element={<AuthorLandingPage />} />
+          <Route path="/author/author-orcid-callback" element={<AuthorOrcidCallback />} />
+          <Route path="/author-dashboard" element={<AuthorDashboardPage />} />
+          {/* convenience */}
+          <Route path="/author" element={<Navigate to="/author/landing" replace />} />
+
+          {/* Reviewer */}
+          <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />
+          <Route path="/reviewer" element={<Navigate to="/reviewer/landing" replace />} />
+
+          {/* Library */}
+          <Route path="/library/landing" element={<LibraryLandingPage />} />
+          <Route path="/library/login" element={<LibraryLoginPage />} />
+          <Route path="/library/register" element={<LibraryRegisterPage />} />
+          <Route path="/library/onboarding" element={<LibraryOnboardingPage />} />
+          <Route path="/library/verify" element={<VerifyLibraryEmailPage />} />
+          <Route path="/library-dashboard" element={<LibraryDashboardPage />} />
+          <Route path="/library" element={<Navigate to="/library/landing" replace />} />
+
+          {/* Reader */}
+          <Route path="/reader/landing" element={<ReaderLandingPage />} />
+          <Route path="/reader" element={<Navigate to="/reader/landing" replace />} />
+
+          {/* catch-all */}
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Suspense>
+    </BrowserRouter>
+  );
+}

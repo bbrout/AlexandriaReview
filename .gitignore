@@ -1,24 +1,30 @@
-# Logs
-logs
-*.log
+# Node
+node_modules/
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
+pnpm-lock.yaml
+package-lock.json
+.yarn/*
+.yarnrc.yml
 
-node_modules
-dist
-dist-ssr
-*.local
+# Vite/Build output
+dist/
+.vite/
+.cache/
+*.log
 
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
+# Env/Secrets
+.env
+backend/.env
+.env.*           # e.g., .env.local, etc.
+
+# OS/editor
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Deploy artifacts
+ftp-*.txt
+*.tar.gz
+*.zip

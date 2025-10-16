@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+  <body>
+    <h1>Upload Test</h1>
+    <form action="http://localhost:5000/api/test-upload-trigger" method="post" enctype="multipart/form-data">
+      <input type="text" name="wallet" value="0x1ec4615289f74c8e0abac468e466ae32022e6b5c" /><br>
+      <input type="text" name="title" value="Roxy's Ruler" /><br>
+      <input type="text" name="abstract" value="Test abstract text..." /><br>
+      <input type="file" name="paper" /><br>
+      <input type="submit" value="Upload" />
+    </form>
+  </body>
+</html>

@@ -1,0 +1,41 @@
+# public_html/.htaccess
+
+# Avoid Apache MultiViews interfering with SPA routes
+Options -MultiViews
+
+RewriteEngine On
+
+# Serve real files/directories normally
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# IMPORTANT: do NOT proxy /api here. The SPA calls the droplet API directly.
+# (remove any /api -> 127.0.0.1:5000 rules)
+
+# SPA fallback: send everything else to index.html
+RewriteRule . /index.html [L]
+
+# Optional: force www
+RewriteCond %{HTTP_HOST} ^alexandriareview\.org$ [NC]
+RewriteRule ^(.*)$ https://www.alexandriareview.org/$1 [R=301,L]
+
+# Forwarded headers (harmless if kept)
+RequestHeader set X-Forwarded-Proto "https" env=HTTPS
+RequestHeader set X-Forwarded-Host %{HTTP_HOST}s
+
+# ---- Content Security Policy ----
+# Add the new API host to connect-src so the SPA can talk to it.
+<IfModule mod_headers.c>
+Header always set Content-Security-Policy "\
+default-src 'self'; \
+connect-src 'self' https://orcid.org https://api.alexandriareview.org https://ar-api.alexandriareview.org; \
+img-src 'self' data: https:; \
+script-src 'self' 'unsafe-inline'; \
+style-src 'self' 'unsafe-inline' https:; \
+frame-src https://orcid.org; \
+frame-ancestors 'self'; \
+base-uri 'self'; \
+form-action 'self' https://orcid.org \
+"
+</IfModule>

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ---------- CONFIG ----------
+FTP_HOST="ftp.alexandriareview.org"
+FTP_USER="alexandr"
+REMOTE_DIR="/public_html"
+LOCAL_DIR="dist"  # vite output
+
+# ---------- PRECHECKS ----------
+command -v lftp >/dev/null || { echo "lftp not found. Install it (apt-get install lftp)"; exit 1; }
+[[ -d "$LOCAL_DIR" ]] || { echo "No $LOCAL_DIR directory. Run: npm run build"; exit 1; }
+
+# Ask for FTP_PASS if not set in the environment
+if [[ -z "${FTP_PASS:-}" ]]; then
+  read -r -s -p "FTP password for ${FTP_USER}@${FTP_HOST}: " FTP_PASS
+  echo
+  export FTP_PASS
+fi
+
+echo "Deploying $LOCAL_DIR -> $FTP_HOST:$REMOTE_DIR"
+
+# ---------- DEPLOY ----------
+lftp -u "$FTP_USER","$FTP_PASS" "$FTP_HOST" <<EOF
+set ftp:passive-mode on
+set ftp:ssl-allow no
+set net:max-retries 2
+set net:timeout 30
+set xfer:clobber on
+set cmd:fail-exit true
+
+lcd $LOCAL_DIR
+cd $REMOTE_DIR
+
+# Reverse mirror: push local -> remote, delete stale files
+mirror -R --delete --verbose --parallel=4 . .
+
+bye
+EOF
+
+echo "Done."
