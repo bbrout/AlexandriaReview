@@ -1,17 +1,45 @@
 // src/pages/library/LibraryLandingPage.jsx
-import { Link } from "react-router-dom";
+import * as React from 'react';
+import { useNavigate } from 'react-router-dom';
 
 export default function LibraryLandingPage() {
+  const navigate = useNavigate();
+
   return (
-    <div className="p-6 max-w-xl mx-auto">
-      <h1 className="text-2xl font-semibold mb-4">Library Portal</h1>
-      <p className="mb-4">
-        To continue, please sign in or create an account.
-      </p>
-      <div className="flex gap-4">
-        <Link className="underline" to="/library/login">Sign in</Link>
-        <Link className="underline" to="/library/register">Register</Link>
-        <Link className="underline" to="/">Return to Main Page</Link>
+    <div className="min-h-screen flex flex-col items-center justify-center bg-sky-50 p-8">
+      <header style={{ padding: 24 }}>
+        <img
+          src="/AlexandriaReviewLogo.jpg"
+          alt="Alexandria Review"
+          style={{ height: 80 }}
+        />
+      </header>
+
+      <h1 className="text-4xl font-bold text-blue-800 mb-10">
+        Library Portal
+      </h1>
+
+      <div className="space-y-6 w-full max-w-xs">
+        <button
+          onClick={() => navigate('/library/login')}
+          className="w-full py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
+        >
+          Sign in
+        </button>
+
+        <button
+          onClick={() => navigate('/library/register')}
+          className="w-full py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
+        >
+          Register
+        </button>
+
+        <button
+          onClick={() => navigate('/')}
+          className="w-full py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
+        >
+          Return to Main Page
+        </button>
       </div>
     </div>
   );

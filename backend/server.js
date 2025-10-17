@@ -7,7 +7,7 @@ import cors from 'cors';
 import mysql from 'mysql2';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
-import { libraryAuthRouter } from './routes/libraryAuth.js';
+import libraryAuthRouter from './routes/libraryAuth.js';
 import libraryAdminRouter from './routes/libraryAdmin.js';
 import crypto from 'crypto';
 import journalsRouter from './routes/journals.js';

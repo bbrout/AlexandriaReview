@@ -1,10 +1,19 @@
 // backend/routes/libraryAuth.js
 import express from 'express';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 
-export function libraryAuthRouter(db/*, { sendMail, BASE_URL } */) {
+// CHANGE THIS SIGNATURE to accept opts with sendMail and BASE_URL
+export function libraryAuthRouter(db, opts = {}) {
   const router = express.Router();
-  const q = (sql, params=[]) => new Promise((res, rej) => db.query(sql, params, (e,r)=>e?rej(e):res(r)));
+  const q = (sql, params = []) =>
+    new Promise((res, rej) => db.query(sql, params, (e, r) => (e ? rej(e) : res(r))));
+
+  // pull from opts, with safe defaults
+  const {
+    sendMail = null,
+    BASE_URL = process.env.BASE_URL || 'https://www.alexandriareview.org',
+  } = opts;
 
   // (make sure your existing /login sets both accountId and libraryId)
   // Example:
@@ -33,6 +42,62 @@ export function libraryAuthRouter(db/*, { sendMail, BASE_URL } */) {
       return res.status(500).json({ error: 'server error' });
     }
   });
+
+// POST /api/library-auth/register  { email, password }
+router.post('/register', async (req, res) => {
+  try {
+    let { email, password } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ error: 'missing_credentials' });
+    }
+
+    email = String(email).trim().toLowerCase();
+
+    // 1) Does this email already exist?
+    const existing = await q(
+      'SELECT id, status, email_verified_at FROM library_accounts WHERE email = ? LIMIT 1',
+      [email]
+    );
+    if (existing.length) {
+      return res.status(409).json({ error: 'email_exists' });
+    }
+
+    // 2) Create account in "pending" with verification token
+    const password_hash = bcrypt.hashSync(password, 10);
+    const verify_token = crypto.randomBytes(24).toString('hex');
+    const verify_token_expires = new Date(Date.now() + 24 * 60 * 60 * 1000); // +24h
+
+    await q(
+      `INSERT INTO library_accounts
+        (email, password_hash, status, verify_token, verify_token_expires, role, created_at)
+       VALUES (?, ?, 'pending', ?, ?, 'owner', NOW())`,
+      [email, password_hash, verify_token, verify_token_expires]
+    );
+
+    // 3) Send verification email (if mailer provided)
+    if (typeof sendMail === 'function') {
+      const link = `${BASE_URL}/library/verify?token=${verify_token}`;
+      try {
+        await sendMail(
+          email,
+          'Verify your library admin email',
+          `Welcome to Alexandria Review!\n\nPlease verify your email by clicking:\n${link}\n\nThis link expires in 24 hours.`
+        );
+      } catch (e) {
+        console.error('[MAIL:error register]', e.message);
+        // do not fail the request; account was created
+      }
+    }
+
+    return res.json({
+      ok: true,
+      message: 'Verification email sent. Please check your inbox.'
+    });
+  } catch (e) {
+    console.error('register error:', e);
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
 
   // ✅ Add/replace this WHOAMI route
   router.get('/me', async (req, res) => {
@@ -72,6 +137,7 @@ export function libraryAuthRouter(db/*, { sendMail, BASE_URL } */) {
       return res.status(500).json({ error: 'server error' });
     }
   });
-
   return router;
 }
+export default libraryAuthRouter;
+
