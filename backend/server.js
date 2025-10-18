@@ -183,6 +183,8 @@ app.get('/api/debug/session', (req, res) => {
 app.use('/api/journals', journalsRouter(db));
 app.use('/api/libraries', libraryAdminRouter(db));
 app.use('/api/library-auth', libraryAuthRouter(db, { sendMail, BASE_URL }));
+app.use('/api',            libraryAdminRouter(db));          // <-- this line must exist
+
 
 // ---------------------------------------
 

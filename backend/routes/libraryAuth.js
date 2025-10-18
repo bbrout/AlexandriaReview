@@ -178,6 +178,23 @@ router.post('/verify', async (req, res) => {
   }
 });
 
+// POST /api/library-auth/logout
+router.post('/logout', (req, res) => {
+  // destroy the server session
+  req.session?.destroy(() => {
+    // clear the cookie with the same attributes you set in server.js
+    // (adjust the name and options to match your session middleware)
+    res.clearCookie('connect.sid', {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+    });
+    return res.json({ ok: true });
+  });
+});
+
+
   return router;
 }
 export default libraryAuthRouter;

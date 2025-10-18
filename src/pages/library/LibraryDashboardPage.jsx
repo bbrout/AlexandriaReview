@@ -77,14 +77,16 @@ export default function LibraryDashboardPage() {
     }
   }
 
-  async function handleLogout() {
-    setErr("");
-    setMsg("");
+  async function handleSignOut() {
     try {
-      await fetchJSON(`${API}/api/library-auth/logout`, { method: "POST" });
-      navigate("/", { replace: true });
-    } catch (e) {
-      setErr(e.message || "Logout failed");
+      await fetch(`${API}/api/library-auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } catch (_) {
+      // ignore network errors; we’ll still bounce to home
+    } finally {
+      window.location.href = '/'; // hard redirect to clear state
     }
   }
 
@@ -121,8 +123,7 @@ export default function LibraryDashboardPage() {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-start bg-sky-50 p-8">
-      <h2 className="text-2xl font-semibold mb-2">Library Dashboard</h2>
-
+      <h1 className="text-3xl font-bold mb-4">Library Dashboard</h1>
       <div className="mb-4 text-gray-700">
         <div><strong>Email:</strong> {email}</div>
         <div>
@@ -134,7 +135,7 @@ export default function LibraryDashboardPage() {
       {msg && <div className="mb-4 text-green-700">{msg}</div>}
       {err && <div className="mb-4 text-red-600">{err}</div>}
 
-      // when no library found:
+    {/* when no library found: /*}
       {!me?.library && (
         <div className="mt-4">
           <p className="mb-3">Library: <em>(no library found)</em></p>
@@ -165,7 +166,7 @@ export default function LibraryDashboardPage() {
           </button>
 
           <button
-            onClick={handleLogout}
+            onClick={handleSignOut}
             className="w-full py-3 px-6 bg-red-600 hover:bg-red-700 text-white rounded-lg text-lg shadow"
           >
             Sign out
