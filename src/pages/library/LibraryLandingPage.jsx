@@ -1,45 +1,32 @@
 // src/pages/library/LibraryLandingPage.jsx
-import * as React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from "react-router-dom";
 
 export default function LibraryLandingPage() {
-  const navigate = useNavigate();
-
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-sky-50 p-8">
-      <header style={{ padding: 24 }}>
-        <img
-          src="/AlexandriaReviewLogo.jpg"
-          alt="Alexandria Review"
-          style={{ height: 80 }}
-        />
-      </header>
-
-      <h1 className="text-4xl font-bold text-blue-800 mb-10">
-        Library Portal
-      </h1>
+      <h1 className="text-2xl font-semibold mb-6">Library Portal</h1>
 
       <div className="space-y-6 w-full max-w-xs">
-        <button
-          onClick={() => navigate('/library/login')}
-          className="w-full py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
+        <Link
+          to="/library/login"
+          className="block w-full text-center py-3 px-6 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-lg shadow"
         >
           Sign in
-        </button>
+        </Link>
 
-        <button
-          onClick={() => navigate('/library/register')}
-          className="w-full py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
+        <Link
+          to="/library/register"
+          className="block w-full text-center py-3 px-6 bg-green-600 hover:bg-green-700 text-white rounded-lg text-lg shadow"
         >
           Register
-        </button>
+        </Link>
 
-        <button
-          onClick={() => navigate('/')}
-          className="w-full py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
+        <Link
+          to="/"
+          className="block w-full text-center py-3 px-6 bg-black hover:bg-gray-900 text-white rounded-lg text-lg shadow"
         >
           Return to Main Page
-        </button>
+        </Link>
       </div>
     </div>
   );

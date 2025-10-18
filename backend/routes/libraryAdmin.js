@@ -30,7 +30,7 @@ export default function libraryAdminRouter(db) {
   // ✅ create library and update session.libraryId
   router.post('/libraries', ensureAuth, async (req, res) => {
     try {
-      const { name, admin_email } = req.body || {};
+      const { name, admin_email, display_name, website_url, policy_url, terms_url, privacy_url, tagline, logo_url, theme, } = req.body || {};
       const { accountId } = req.session || {};
       if (!name || !admin_email) return res.status(400).json({ error: 'name and admin_email required' });
 
@@ -39,9 +39,25 @@ export default function libraryAdminRouter(db) {
         .replace(/^-+|-+$/g, '');
 
       const result = await q(
-        'INSERT INTO libraries (name, slug, status, admin_email, created_at) VALUES (?, ?, "active", ?, NOW())',
-        [name, slug, admin_email]
+        `INSERT INTO libraries
+        (name, slug, status, admin_email, display_name, tagline, logo_url,
+          website_url, policy_url, terms_url, privacy_url, theme, created_at)
+        VALUES (?, ?, "active", ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          name,
+          slug,
+          admin_email,
+          display_name || null,
+          tagline || null,
+          logo_url || null,
+          website_url || null,
+          policy_url || null,
+          terms_url || null,
+          privacy_url || null,
+          theme || null
+        ]
       );
+
       const newId = result.insertId;
 
       // attach account to new library

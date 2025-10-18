@@ -137,6 +137,47 @@ router.post('/register', async (req, res) => {
       return res.status(500).json({ error: 'server error' });
     }
   });
+
+// POST /api/library-auth/verify   { token }
+router.post('/verify', async (req, res) => {
+  try {
+    const token = (req.body && req.body.token) ? String(req.body.token) : '';
+    if (!token) return res.status(400).json({ error: 'missing_token' });
+
+    // Look up account by token and make sure it hasn't expired
+    const rows = await q(
+      'SELECT id, email, status, email_verified_at, library_id, verify_token_expires FROM library_accounts WHERE verify_token = ? LIMIT 1',
+      [token]
+    );
+    const acc = rows[0];
+    if (!acc) return res.status(400).json({ error: 'invalid_or_expired' });
+    if (acc.verify_token_expires && new Date(acc.verify_token_expires).getTime() < Date.now()) {
+      return res.status(400).json({ error: 'invalid_or_expired' });
+    }
+
+    // Mark verified & activate
+    await q(
+      'UPDATE library_accounts SET status = "active", email_verified_at = NOW(), verify_token = NULL, verify_token_expires = NULL WHERE id = ?',
+      [acc.id]
+    );
+
+    // Log the user in right away (session cookie)
+    req.session.accountId = acc.id;
+    req.session.libraryId = acc.library_id || null;
+
+    req.session.save(err => {
+      if (err) {
+        console.error('session.save error after verify:', err);
+        return res.status(500).json({ error: 'session_error' });
+      }
+      return res.json({ ok: true });
+    });
+  } catch (e) {
+    console.error('verify error:', e);
+    return res.status(500).json({ error: 'server_error' });
+  }
+});
+
   return router;
 }
 export default libraryAuthRouter;
