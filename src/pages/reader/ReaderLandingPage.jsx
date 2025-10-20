@@ -7,13 +7,6 @@ const ReaderLandingPage = () => {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-purple-50 p-8">
-      <header style={{ padding: 24 }}>
-        <img
-          src="/AlexandriaReviewLogo.jpg"
-          alt="Alexandria Review"
-          style={{ height: 80 }}
-        />
-      </header>
 
       <h1 className="text-3xl font-bold text-purple-800 mb-6">
         Reader Portal

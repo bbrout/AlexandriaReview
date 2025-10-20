@@ -1,6 +1,7 @@
 // src/App.jsx
 import React, { Suspense, lazy } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import Header from './components/Header.jsx';
 
 /** Lazy imports (match your filesystem) **/
 const MainPage               = lazy(() => import("./pages/MainPage.jsx"));
@@ -42,9 +43,10 @@ function NotFound() {
 export default function App() {
   return (
     <BrowserRouter>
-      <Suspense fallback={<div className="p-8">Loading…</div>}>
-        <Routes>
-          {/* Home */}
+       <div className="min-h-screen flex flex-col">
+         <Header />
+         <Suspense fallback={<div className="p-8">Loading…</div>}>
+          <Routes>          {/* Home */}
           <Route path="/" element={<MainPage />} />
 
           {/* Author flow */}
@@ -73,8 +75,9 @@ export default function App() {
 
           {/* catch-all */}
           <Route path="*" element={<NotFound />} />
-        </Routes>
-      </Suspense>
+          </Routes>
+        </Suspense>
+      </div>
     </BrowserRouter>
   );
 }

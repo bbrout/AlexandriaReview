@@ -7,13 +7,6 @@ const MainPage = () => {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-sky-50 p-8">
-      <header style={{ padding: 24 }}>
-        <img
-          src="/AlexandriaReviewLogo.jpg"
-          alt="Alexandria Review"
-          style={{ height: 80 }}
-        />
-      </header>
 
       <h1 className="text-4xl font-bold text-blue-800 mb-10">
         Welcome to the Alexandria Review
