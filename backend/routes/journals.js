@@ -1,6 +1,12 @@
 // backend/routes/journals.js
 import express from 'express';
 
+// helper
+const normWallet = (w) => String(w || '').trim().toLowerCase();
+
+// simple eth address check (0x + 40 hex)
+const isEth = (w) => /^0x[0-9a-f]{40}$/.test(normWallet(w));
+
 // very tiny slugify (enough for names like "Alexandria Review Journal")
 function slugify(name) {
   return String(name || '')
@@ -37,50 +43,58 @@ export default function journalsRouter(db) {
     );
   });
 
-  // Create a journal for the logged-in library
-  router.post('/', requireLibrary, (req, res) => {
-    const { name, contact_email } = req.body || {};
-    if (!name || String(name).trim() === '')
-      return res.status(400).json({ error: 'name_required' });
+// Create a journal for the logged-in library (wallet required)
+router.post('/', requireLibrary, (req, res) => {
+  const { name, contact_email, wallet_address, status = 'draft' } = req.body || {};
 
-    const slug = slugify(name);
-    const payload = {
-      library_id: req.libraryId,
-      name: String(name).trim(),
-      slug,
-      contact_email: contact_email || null,
-    };
+  if (!name || String(name).trim() === '')
+    return res.status(400).json({ error: 'name_required' });
 
-    db.query(
-      'INSERT INTO journals (library_id, name, slug, contact_email) VALUES (?, ?, ?, ?)',
-      [payload.library_id, payload.name, payload.slug, payload.contact_email],
-      (err, result) => {
-        if (err) {
-          // Duplicate slug within this library
-          if (err.code === 'ER_DUP_ENTRY') {
-            return res.status(409).json({ error: 'duplicate_slug', slug });
-          }
-          return res.status(500).json({ error: 'db_error' });
+  // slug from name (you already have slugify)
+  const slug = slugify(name);
+
+  // validate wallet (ETH 0x + 40 hex), and normalize to lowercase
+  if (!wallet_address || !isEth(wallet_address)) {
+    return res.status(400).json({ error: 'invalid_wallet' });
+  }
+  const wallet = normWallet(wallet_address);
+
+  // optional: validate status if you use ENUM('draft','active','archived')
+  const allowedStatus = new Set(['draft', 'active', 'archived']);
+  const safeStatus = allowedStatus.has(status) ? status : 'draft';
+
+  // Attempt insert; DB-level unique(slug per library) should catch duplicates
+  db.query(
+    `INSERT INTO journals (library_id, name, slug, status, contact_email, wallet_address, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+    [req.libraryId, String(name).trim(), slug, safeStatus, contact_email || null, wallet],
+    (err, result) => {
+      if (err) {
+        if (err.code === 'ER_DUP_ENTRY') {
+          return res.status(409).json({ error: 'duplicate_slug', slug });
         }
-        res.status(201).json({
-          ok: true,
-          id: result.insertId,
-          name: payload.name,
-          slug,
-        });
+        console.error('journals create db_error:', err);
+        return res.status(500).json({ error: 'db_error' });
       }
-    );
-  });
+      return res.status(201).json({
+        ok: true,
+        id: result.insertId,
+        name: String(name).trim(),
+        slug,
+        status: safeStatus,
+        wallet_address: wallet
+      });
+    }
+  );
+});
 
   // Set or update the journal wallet
   router.patch('/:id/wallet', requireLibrary, (req, res) => {
     const id = Number(req.params.id || 0);
-    const wallet = String(req.body?.wallet || '').trim().toLowerCase();
-
+    const rawWallet = req.body?.wallet ?? req.body?.wallet_address;
+    const wallet = normWallet(rawWallet);
     if (!id) return res.status(400).json({ error: 'invalid_id' });
-    if (!/^0x[a-f0-9]{40}$/.test(wallet))
-      return res.status(400).json({ error: 'invalid_wallet' });
-
+    if (!isEth(wallet)) return res.status(400).json({ error: 'invalid_wallet' });
     // Ensure the journal belongs to the logged-in library
     db.query(
       'UPDATE journals SET wallet_address=?, updated_at=NOW() WHERE id=? AND library_id=?',

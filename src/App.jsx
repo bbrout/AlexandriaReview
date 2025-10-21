@@ -22,6 +22,9 @@ const LibraryOnboardingPage  = lazy(() => import("./pages/library/LibraryOnboard
 const VerifyLibraryEmailPage = lazy(() => import("./pages/library/VerifyLibraryEmailPage.jsx"));
 const LibraryDashboardPage   = lazy(() => import("./pages/library/LibraryDashboardPage.jsx"));
 
+// Journal
+const ManageJournalsPage     = lazy(() => import("./pages/library/journal/ManageJournalsPage.jsx"));
+
 // Reader
 const ReaderLandingPage      = lazy(() => import("./pages/reader/ReaderLandingPage.jsx"));
 
@@ -68,6 +71,9 @@ export default function App() {
           <Route path="/library/verify" element={<VerifyLibraryEmailPage />} />
           <Route path="/library-dashboard" element={<LibraryDashboardPage />} />
           <Route path="/library" element={<Navigate to="/library/landing" replace />} />
+
+          {/* Journal */}
+          <Route path="/library/journals" element={<ManageJournalsPage />} />
 
           {/* Reader */}
           <Route path="/reader/landing" element={<ReaderLandingPage />} />
