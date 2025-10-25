@@ -22,6 +22,7 @@ function requireLibrary(req, res, next) {
   const libId =
     req.session?.account?.library_id ??
     req.session?.library_id ??
+    req.session?.libraryId ??         // ✅ your actual session key
     req.session?.library?.id;
   if (!libId) return res.status(401).json({ error: 'unauthorized' });
   req.libraryId = libId;
@@ -31,10 +32,94 @@ function requireLibrary(req, res, next) {
 export default function journalsRouter(db) {
   const router = express.Router();
 
+  // --- OJS helpers ---
+  const trimBase = (u) => String(u || '').trim().replace(/\/+$/,'');
+  const toIntOrNull = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+async function fetchJSON(url, headers = {}, timeoutMs = 15000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: ac.signal });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function verifyOJS({ baseUrl, token, declaredAuth = 'bearer', timeoutMs = 15000 }) {
+  const base = trimBase(baseUrl);
+  if (!base) throw new Error('missing_base_url');
+  if (!token) throw new Error('missing_token');
+
+  const apiRoot = `${base}/api/v1`;
+  const tryHeaders = [];
+
+  // try declared first
+  if (declaredAuth === 'bearer') {
+    tryHeaders.push({ kind: 'bearer', headers: { 'Authorization': `Bearer ${token}` } });
+    tryHeaders.push({ kind: 'x-api-key', headers: { 'X-API-Key': token } });
+  } else if (declaredAuth === 'x-api-key') {
+    tryHeaders.push({ kind: 'x-api-key', headers: { 'X-API-Key': token } });
+    tryHeaders.push({ kind: 'bearer', headers: { 'Authorization': `Bearer ${token}` } });
+  } else {
+    // cookie not supported for automation; still try bearer/x-api-key in case they mis-declared
+    tryHeaders.push({ kind: 'bearer', headers: { 'Authorization': `Bearer ${token}` } });
+    tryHeaders.push({ kind: 'x-api-key', headers: { 'X-API-Key': token } });
+  }
+
+  let detected = null;
+  let sections = null;
+  let issues = null;
+
+  // probe with sections endpoint (publications read requires auth)
+  for (const h of tryHeaders) {
+    const r = await fetchJSON(`${apiRoot}/sections`, h.headers, timeoutMs);
+    if (r.ok) {
+      detected = h.kind;
+      sections = Array.isArray(r.data?.items) ? r.data.items : (Array.isArray(r.data) ? r.data : []);
+      break;
+    }
+    // 401/403 → try next header
+  }
+
+  if (!detected) {
+    return { ok: false, detectedAuthMethod: null, sections: [], issues: [], error: 'auth_failed' };
+  }
+
+  // try issues (may require permissions; tolerate failure)
+  const rIssues = await fetchJSON(`${apiRoot}/issues`, tryHeaders.find(x => x.kind === detected).headers, timeoutMs);
+  if (rIssues.ok) {
+    issues = Array.isArray(rIssues.data?.items) ? rIssues.data.items : (Array.isArray(rIssues.data) ? rIssues.data : []);
+  } else {
+    issues = [];
+  }
+
+  // normalize minimal fields
+  const normSections = sections.map(s => ({
+    id: s?.id ?? s?.sectionId ?? null,
+    title: (s?.title && (s.title.en || s.title.en_US || s.title)) || s?.name || `Section ${s?.id ?? ''}`.trim(),
+  })).filter(s => s.id != null);
+
+  const normIssues = issues.map(i => ({
+    id: i?.id ?? i?.issueId ?? null,
+    title: (i?.title && (i.title.en || i.title.en_US || i.title)) || i?.name || `Issue ${i?.id ?? ''}`.trim(),
+    status: i?.status ?? null,
+  })).filter(i => i.id != null);
+
+  return { ok: true, detectedAuthMethod: detected, sections: normSections, issues: normIssues };
+}
+
   // List journals for the logged-in library
   router.get('/', requireLibrary, (req, res) => {
     db.query(
-      'SELECT id, name, slug, wallet_address, status, date_registered, updated_at FROM journals WHERE library_id=? ORDER BY name',
+//      'SELECT id, name, slug, wallet_address, status, date_registered, updated_at FROM journals WHERE library_id=? ORDER BY name',
+      'SELECT id, name, slug, wallet_address, status, created_at AS date_registered, updated_at FROM journals WHERE library_id=? ORDER BY name',
+
       [req.libraryId],
       (err, rows) => {
         if (err) return res.status(500).json({ error: 'db_error' });
@@ -43,30 +128,89 @@ export default function journalsRouter(db) {
     );
   });
 
-// Create a journal for the logged-in library (wallet required)
-router.post('/', requireLibrary, (req, res) => {
-  const { name, contact_email, wallet_address, status = 'draft' } = req.body || {};
+// POST /api/journals/:id/ojs/verify
+router.post('/:id/ojs/verify', requireLibrary, async (req, res) => {
+  try {
+    const id = Number(req.params.id || 0);
+    if (!id) return res.status(400).json({ error: 'invalid_id' });
 
-  if (!name || String(name).trim() === '')
-    return res.status(400).json({ error: 'name_required' });
+    // ensure journal belongs to this library
+    db.query('SELECT id, library_id FROM journals WHERE id=? AND library_id=?', [id, req.libraryId], async (err, rows) => {
+      if (err) return res.status(500).json({ error: 'db_error' });
+      if (!rows || !rows.length) return res.status(404).json({ error: 'not_found' });
 
-  // slug from name (you already have slugify)
-  const slug = slugify(name);
+      const {
+        ojs_base_url,
+        ojs_api_token,
+        ojs_auth_method = 'bearer',
+        ojs_version_reported = null,
+        ojs_timeout_ms = 15000,
+      } = req.body || {};
 
-  // validate wallet (ETH 0x + 40 hex), and normalize to lowercase
-  if (!wallet_address || !isEth(wallet_address)) {
-    return res.status(400).json({ error: 'invalid_wallet' });
+      if (!ojs_base_url || !ojs_api_token) {
+        return res.status(400).json({ error: 'base_url_and_token_required' });
+      }
+
+      let result;
+      try {
+        result = await verifyOJS({
+          baseUrl: ojs_base_url,
+          token: ojs_api_token,
+          declaredAuth: ojs_auth_method,
+          timeoutMs: Number(ojs_timeout_ms) || 15000,
+        });
+      } catch (e) {
+        // record failed handshake
+        db.query(
+          'UPDATE journals SET ojs_last_handshake_at=NOW(), ojs_last_handshake_status=? WHERE id=?',
+          ['fail', id],
+          () => res.status(400).json({ error: e?.message || 'verify_failed' })
+        );
+        return;
+      }
+
+      // audit fields (do NOT persist secrets here unless you want to; we only log status)
+      db.query(
+        'UPDATE journals SET ojs_last_handshake_at=NOW(), ojs_last_handshake_status=?, ojs_detected_auth_method=? WHERE id=?',
+        [result.ok ? 'ok' : 'fail', result.detectedAuthMethod || null, id],
+        () => {
+          if (!result.ok) return res.status(400).json(result);
+          res.json(result);
+        }
+      );
+    });
+  } catch (e) {
+    console.error('ojs verify error:', e);
+    res.status(500).json({ error: 'server_error' });
   }
-  const wallet = normWallet(wallet_address);
+});
 
-  // optional: validate status if you use ENUM('draft','active','archived')
-  const allowedStatus = new Set(['draft', 'active', 'archived']);
-  const safeStatus = allowedStatus.has(status) ? status : 'draft';
 
-  // Attempt insert; DB-level unique(slug per library) should catch duplicates
-  db.query(
+
+  // Create a journal for the logged-in library (wallet required)
+  router.post('/', requireLibrary, (req, res) => {
+    const { name, contact_email, wallet_address, status = 'draft' } = req.body || {};
+
+    if (!name || String(name).trim() === '')
+      return res.status(400).json({ error: 'name_required' });
+
+    // slug from name (you already have slugify)
+    const slug = slugify(name);
+
+    // validate wallet (ETH 0x + 40 hex), and normalize to lowercase
+    if (!wallet_address || !isEth(wallet_address)) {
+      return res.status(400).json({ error: 'invalid_wallet' });
+    }
+    const wallet = normWallet(wallet_address);
+
+    // optional: validate status if you use ENUM('draft','active','archived')
+    const allowedStatus = new Set(['draft', 'active', 'archived']);
+    const safeStatus = allowedStatus.has(status) ? status : 'draft';
+
+    // Attempt insert; DB-level unique(slug per library) should catch duplicates
+    db.query(
     `INSERT INTO journals (library_id, name, slug, status, contact_email, wallet_address, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
     [req.libraryId, String(name).trim(), slug, safeStatus, contact_email || null, wallet],
     (err, result) => {
       if (err) {
@@ -88,6 +232,84 @@ router.post('/', requireLibrary, (req, res) => {
   );
 });
 
+// PUT /api/journals/:id/ojs  — save OJS settings
+router.put('/:id/ojs', requireLibrary, (req, res) => {
+  const id = Number(req.params.id || 0);
+  if (!id) return res.status(400).json({ error: 'invalid_id' });
+
+  // ensure journal belongs to this library
+  db.query('SELECT id FROM journals WHERE id=? AND library_id=?', [id, req.libraryId], (err, rows) => {
+    if (err) return res.status(500).json({ error: 'db_error' });
+    if (!rows || !rows.length) return res.status(404).json({ error: 'not_found' });
+
+    const b = req.body || {};
+
+    // basic validation / normalization
+    const baseUrl     = trimBase(b.ojs_base_url || '');
+    const token       = (b.ojs_api_token || '').trim();
+    const authMeth    = (b.ojs_auth_method || 'bearer');
+    const versionRep  = (b.ojs_version_reported || '').trim() || null;
+
+    if (!baseUrl || !token) return res.status(400).json({ error: 'base_url_and_token_required' });
+    if (!['bearer','x-api-key','cookie'].includes(authMeth)) return res.status(400).json({ error: 'invalid_auth_method' });
+
+    const sectionDefault      = toIntOrNull(b.ojs_section_default_id);
+    const sectionUnacceptable = toIntOrNull(b.ojs_section_unacceptable_id);
+    if (!sectionDefault || !sectionUnacceptable) return res.status(400).json({ error: 'section_ids_required' });
+
+    const publishMode = (b.ojs_publish_mode === 'issue') ? 'issue' : 'continuous';
+    const issueDefault = publishMode === 'issue' ? toIntOrNull(b.ojs_issue_default_id) : null;
+    if (publishMode === 'issue' && !issueDefault) return res.status(400).json({ error: 'issue_id_required' });
+
+    const galleyLabel = (b.ojs_galley_label_default || 'PDF').trim().slice(0, 50);
+    const enabled     = (b.ojs_enabled ? 1 : 0);
+    const timeoutMs   = toIntOrNull(b.ojs_timeout_ms) || 15000;
+    const contact     = (b.ojs_contact_email || '').trim() || null;
+    const notes       = (b.ojs_notes || '').trim() || null;
+
+    // persist
+    db.query(
+      `UPDATE journals SET
+        ojs_base_url = ?,
+        ojs_version_reported = ?,
+        ojs_auth_method = ?,
+        ojs_api_token = ?,
+        ojs_section_default_id = ?,
+        ojs_section_unacceptable_id = ?,
+        ojs_publish_mode = ?,
+        ojs_issue_default_id = ?,
+        ojs_galley_label_default = ?,
+        ojs_enabled = ?,
+        ojs_timeout_ms = ?,
+        ojs_contact_email = ?,
+        ojs_notes = ?,
+        updated_at = NOW()
+       WHERE id = ?`,
+      [
+        baseUrl,
+        versionRep,
+        authMeth,
+        token,
+        sectionDefault,
+        sectionUnacceptable,
+        publishMode,
+        issueDefault,
+        galleyLabel,
+        enabled,
+        timeoutMs,
+        contact,
+        notes,
+        id
+      ],
+      (err2, result) => {
+        if (err2) return res.status(500).json({ error: 'db_error' });
+        return res.json({ ok: true, id });
+      }
+    );
+  });
+});
+
+
   // Set or update the journal wallet
   router.patch('/:id/wallet', requireLibrary, (req, res) => {
     const id = Number(req.params.id || 0);
@@ -107,6 +329,22 @@ router.post('/', requireLibrary, (req, res) => {
       }
     );
   });
+
+// Delete a journal (must belong to library)
+router.delete('/:id', requireLibrary, (req, res) => {
+  const id = Number(req.params.id || 0);
+  if (!id) return res.status(400).json({ error: 'invalid_id' });
+
+  db.query(
+    'DELETE FROM journals WHERE id=? AND library_id=?',
+    [id, req.libraryId],
+    (err, result) => {
+      if (err) return res.status(500).json({ error: 'db_error' });
+      if (!result.affectedRows) return res.status(404).json({ error: 'not_found' });
+      res.json({ ok: true });
+    }
+  );
+});
 
   return router;
 }

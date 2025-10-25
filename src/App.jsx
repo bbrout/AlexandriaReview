@@ -1,6 +1,6 @@
 // src/App.jsx
 import React, { Suspense, lazy } from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, Link } from "react-router-dom";
 import Header from './components/Header.jsx';
 
 /** Lazy imports (match your filesystem) **/
@@ -23,7 +23,12 @@ const VerifyLibraryEmailPage = lazy(() => import("./pages/library/VerifyLibraryE
 const LibraryDashboardPage   = lazy(() => import("./pages/library/LibraryDashboardPage.jsx"));
 
 // Journal
+const JournalDashboardPage   = lazy(() => import("./pages/library/journal/JournalDashboardPage.jsx"));
+const JournalRegistrationPage= lazy(() => import("./pages/library/journal/JournalRegistrationPage.jsx"));
 const ManageJournalsPage     = lazy(() => import("./pages/library/journal/ManageJournalsPage.jsx"));
+
+
+
 
 // Reader
 const ReaderLandingPage      = lazy(() => import("./pages/reader/ReaderLandingPage.jsx"));
@@ -37,7 +42,7 @@ function NotFound() {
         <p className="text-gray-600 mb-6">
           No route matched: <code>{loc.pathname}</code>
         </p>
-        <a href="/" className="px-4 py-2 rounded bg-blue-600 text-white">Home</a>
+        <Link to="/" className="px-4 py-2 rounded bg-blue-600 text-white">Home</Link>
       </div>
     </div>
   );
@@ -46,41 +51,44 @@ function NotFound() {
 export default function App() {
   return (
     <BrowserRouter>
-       <div className="min-h-screen flex flex-col">
-         <Header />
-         <Suspense fallback={<div className="p-8">Loading…</div>}>
-          <Routes>          {/* Home */}
-          <Route path="/" element={<MainPage />} />
+      <div className="min-h-screen flex flex-col">
+        <Header />
+        <Suspense fallback={<div className="p-8">Loading…</div>}>
+          <Routes>
+            {/* Home */}
+            <Route path="/" element={<MainPage />} />
 
-          {/* Author flow */}
-          <Route path="/author/landing" element={<AuthorLandingPage />} />
-          <Route path="/author/author-orcid-callback" element={<AuthorOrcidCallback />} />
-          <Route path="/author-dashboard" element={<AuthorDashboardPage />} />
-          {/* convenience */}
-          <Route path="/author" element={<Navigate to="/author/landing" replace />} />
+            {/* Author flow */}
+            <Route path="/author/landing" element={<AuthorLandingPage />} />
+            <Route path="/author/author-orcid-callback" element={<AuthorOrcidCallback />} />
+            <Route path="/author-dashboard" element={<AuthorDashboardPage />} />
+            <Route path="/author" element={<Navigate to="/author/landing" replace />} />
 
-          {/* Reviewer */}
-          <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />
-          <Route path="/reviewer" element={<Navigate to="/reviewer/landing" replace />} />
+            {/* Reviewer */}
+            <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />
+            <Route path="/reviewer" element={<Navigate to="/reviewer/landing" replace />} />
 
-          {/* Library */}
-          <Route path="/library/landing" element={<LibraryLandingPage />} />
-          <Route path="/library/login" element={<LibraryLoginPage />} />
-          <Route path="/library/register" element={<LibraryRegisterPage />} />
-          <Route path="/library/onboarding" element={<LibraryOnboardingPage />} />
-          <Route path="/library/verify" element={<VerifyLibraryEmailPage />} />
-          <Route path="/library-dashboard" element={<LibraryDashboardPage />} />
-          <Route path="/library" element={<Navigate to="/library/landing" replace />} />
+            {/* Library */}
+            <Route path="/library/landing" element={<LibraryLandingPage />} />
+            <Route path="/library/login" element={<LibraryLoginPage />} />
+            <Route path="/library/register" element={<LibraryRegisterPage />} />
+            <Route path="/library/onboarding" element={<LibraryOnboardingPage />} />
+            <Route path="/library/verify" element={<VerifyLibraryEmailPage />} />
+            <Route path="/library-dashboard" element={<LibraryDashboardPage />} />
+            <Route path="/library" element={<Navigate to="/library/landing" replace />} />
 
-          {/* Journal */}
-          <Route path="/library/journals" element={<ManageJournalsPage />} />
+           
+            {/* Journal */}
+            <Route path="/library/journal/dashboard" element={<JournalDashboardPage />} />
+            <Route path="/library/journal/register"  element={<JournalRegistrationPage />} />
+            <Route path="/library/journal/manage"    element={<ManageJournalsPage />} />
 
-          {/* Reader */}
-          <Route path="/reader/landing" element={<ReaderLandingPage />} />
-          <Route path="/reader" element={<Navigate to="/reader/landing" replace />} />
+            {/* Reader */}
+            <Route path="/reader/landing" element={<ReaderLandingPage />} />
+            <Route path="/reader" element={<Navigate to="/reader/landing" replace />} />
 
-          {/* catch-all */}
-          <Route path="*" element={<NotFound />} />
+            {/* catch-all */}
+            <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
       </div>

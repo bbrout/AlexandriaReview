@@ -159,7 +159,7 @@ export default function LibraryDashboardPage() {
           </button>
 
           <button
-            onClick={() => navigate("/library/journals")} // Placeholder route for now
+            onClick={() => navigate("/library/journal/dashboard")}
             className="w-full py-3 px-6 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-lg shadow"
           >
             Manage Journals

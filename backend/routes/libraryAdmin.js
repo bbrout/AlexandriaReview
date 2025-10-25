@@ -80,5 +80,30 @@ export default function libraryAdminRouter(db) {
 
   // (your other routes e.g., POST /journals, PATCH, etc.)
 
+// PATCH /api/libraries/me — update current library profile
+router.patch('/libraries/me', ensureAuth, async (req, res) => {
+  try {
+    const { libraryId } = req.session || {};
+    if (!libraryId) return res.status(400).json({ error: 'no_library' });
+
+    const allowed = ['name','admin_email','display_name','tagline','logo_url','website_url','policy_url','terms_url','privacy_url','theme','status'];
+    const fields = [];
+    const values = [];
+    for (const k of allowed) {
+      if (k in req.body) { fields.push(`${k} = ?`); values.push(req.body[k] ?? null); }
+    }
+    if (!fields.length) return res.json({ ok: true });
+
+    fields.push('updated_at = NOW()');
+    await q(`UPDATE libraries SET ${fields.join(', ')} WHERE id = ?`, [...values, libraryId]);
+    const row = (await q('SELECT * FROM libraries WHERE id = ?', [libraryId]))[0];
+    res.json({ ok: true, library: row });
+  } catch (e) {
+    console.error('update library error:', e);
+    res.status(500).json({ error: 'server_error' });
+  }
+});
+
+
   return router;
 }

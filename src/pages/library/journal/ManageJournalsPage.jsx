@@ -92,7 +92,7 @@ export default function ManageJournalsPage() {
   const goLibraryPortal = () => navigate('/library-dashboard');
   const goHome = () => navigate('/');
   const goSelectJournal = () => navigate('/library/journal/select'); // stub route to add later
-  const goAddJournal = () => navigate('/library/journal/add');       // stub route to add later
+  const goAddJournal = () => navigate('/library/journal/register');       // stub route to add later
 
   const ConnectedView = () => (
     <div className="space-y-6 w-full max-w-sm">
