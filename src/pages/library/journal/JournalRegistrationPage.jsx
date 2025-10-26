@@ -1,318 +1,430 @@
 // src/pages/library/journal/JournalRegistrationPage.jsx
-import React, { useMemo, useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 const API = import.meta.env.VITE_API_BASE;
 
-const useQuery = () => new URLSearchParams(useLocation().search);
-
-const initial = {
-  ojs_base_url: '',
-  ojs_version_reported: '',
-  ojs_auth_method: 'bearer',          // user-declared; handshake will detect/override
-  ojs_api_token: '',
-  ojs_section_default_id: '',
-  ojs_section_unacceptable_id: '',
-  ojs_publish_mode: 'continuous',     // or 'issue'
-  ojs_issue_default_id: '',
-  ojs_galley_label_default: 'PDF',
-  ojs_enabled: true,
-  ojs_timeout_ms: 15000,
-  ojs_contact_email: '',
-  ojs_notes: ''
-};
+// utils
+const isEth = (w) => /^0x[0-9a-fA-F]{40}$/.test(String(w || '').trim());
+const norm  = (w) => String(w || '').trim().toLowerCase();
+const trimBase = (u) => String(u || '').trim().replace(/\/+$/,'');
+const isUrlLike = (u) => /^https?:\/\//i.test(String(u||'').trim());
 
 export default function JournalRegistrationPage() {
   const nav = useNavigate();
-  const query = useQuery();
-  const journalId = query.get('journalId'); // e.g., /library/journal/register?journalId=123
 
-  const [form, setForm] = useState(initial);
+  // --- guard (fail-fast) ---
+  const [checking, setChecking]     = useState(true);
+  const [authorized, setAuthorized] = useState(false);
+  useEffect(() => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000);
+    (async () => {
+      try {
+        const r = await fetch(`${API}/api/debug/session`, { credentials: 'include', signal: ac.signal });
+        const s = await r.json();
+        setAuthorized(!!(s?.accountId && s?.libraryId));
+      } catch {
+        setAuthorized(false);
+      } finally {
+        clearTimeout(timer);
+        setChecking(false);
+      }
+    })();
+    return () => { clearTimeout(timer); ac.abort(); };
+  }, []);
+
+  // --- form state (single page) ---
+  const [name, setName]                 = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [wallet, setWallet]             = useState('');
+
+  const [ojsBase, setOjsBase]           = useState('');
+  const [ojsVersion, setOjsVersion]     = useState(''); // free text
+  const [ojsAuth, setOjsAuth]           = useState('bearer'); // bearer | x-api-key | cookie
+  const [ojsToken, setOjsToken]         = useState('');
+  const [timeoutMs, setTimeoutMs]       = useState('15000');
+  const [galleyLabel, setGalleyLabel]   = useState('PDF');
+  const [contactOjsEmail, setContactOjsEmail] = useState('');
+  const [ojsEnabled, setOjsEnabled]     = useState(true);
+  const [publishMode, setPublishMode]   = useState('continuous'); // continuous | issue
+  const [sectionDefaultId, setSectionDefaultId] = useState('');
+  const [sectionUnaccId, setSectionUnaccId]     = useState('');
+  const [issueDefaultId, setIssueDefaultId]     = useState('');
+  const [notes, setNotes]               = useState('');
+
+  // verify data
+  const [sections, setSections] = useState([]);
+  const [issues, setIssues]     = useState([]);
+  const [detectedAuth, setDetectedAuth] = useState(null);
+
+  // ui flags
+  const [err, setErr]           = useState('');
+  const [ok, setOk]             = useState('');
+  const [working, setWorking]   = useState(false);
   const [verifying, setVerifying] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [verifyResult, setVerifyResult] = useState(null); // { ok, detectedAuthMethod, sections, issues }
+  const [helpOpen, setHelpOpen] = useState(false);
 
-  const canVerify = useMemo(() => {
-    return !!journalId && !!form.ojs_base_url && !!form.ojs_api_token;
-  }, [journalId, form.ojs_base_url, form.ojs_api_token]);
-
-  const canSave = useMemo(() => {
-    if (!journalId || !form.ojs_base_url || !form.ojs_api_token) return false;
-    if (!form.ojs_section_default_id || !form.ojs_section_unacceptable_id) return false;
-    if (form.ojs_publish_mode === 'issue' && !form.ojs_issue_default_id) return false;
-    return true;
-  }, [journalId, form]);
-
-  const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
-
-  const handleVerify = async (e) => {
-    e.preventDefault();
-    if (!canVerify) return;
-    setError('');
-    setVerifying(true);
-    setVerifyResult(null);
+  // metamask
+  const connectWallet = async () => {
     try {
-      const res = await fetch(`${API}/api/journals/${journalId}/ojs/verify`, {
+      setErr('');
+      if (!window.ethereum) {
+        setErr('MetaMask not detected. Install MetaMask or enter an address manually.');
+        return;
+      }
+      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+      const acct = Array.isArray(accounts) && accounts[0] ? accounts[0] : '';
+      if (!acct) { setErr('No account returned.'); return; }
+      setWallet(acct);
+    } catch (e) {
+      setErr(e?.message || 'Failed to connect wallet.');
+    }
+  };
+
+  // verify OJS (without leaving the page)
+  const runVerify = async (journalId, showErrors = true) => {
+    setVerifying(true);
+    try {
+      const r = await fetch(`${API}/api/journals/${journalId}/ojs/verify`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ojs_base_url: form.ojs_base_url.trim().replace(/\/+$/,''),
-          ojs_version_reported: form.ojs_version_reported || undefined,
-          ojs_auth_method: form.ojs_auth_method || undefined,
-          ojs_api_token: form.ojs_api_token,
-          ojs_timeout_ms: Number(form.ojs_timeout_ms) || 15000,
-        })
+          ojs_base_url: trimBase(ojsBase),
+          ojs_api_token: ojsToken.trim(),
+          ojs_auth_method: ojsAuth,
+          ojs_version_reported: ojsVersion.trim() || null,
+          ojs_timeout_ms: Number(timeoutMs) || 15000,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || 'Handshake failed');
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data?.ok) {
+        if (showErrors) setErr(data?.error || 'Verification failed.');
+        return { ok: false, data };
       }
-      setVerifyResult(data);
-      // auto-fill detected auth if provided
-      if (data.detectedAuthMethod) {
-        setForm(f => ({ ...f, ojs_auth_method: data.detectedAuthMethod }));
-      }
-      // if sections returned, you can optionally preselect common IDs here
-    } catch (e2) {
-      setError(e2.message);
+      setDetectedAuth(data.detectedAuthMethod || null);
+      setSections(data.sections || []);
+      setIssues(data.issues || []);
+      return { ok: true, data };
+    } catch (e) {
+      if (showErrors) setErr(e?.message || 'Network error during verify.');
+      return { ok: false };
     } finally {
       setVerifying(false);
     }
   };
 
-  const handleSave = async (e) => {
+  // SAVE everything in one go; rollback on failure
+  const onRegister = async (e) => {
     e.preventDefault();
-    if (!canSave) return;
-    setError('');
-    setSaving(true);
-    try {
-      const payload = {
-        ...form,
-        ojs_enabled: !!form.ojs_enabled,
-        ojs_section_default_id: Number(form.ojs_section_default_id),
-        ojs_section_unacceptable_id: Number(form.ojs_section_unacceptable_id),
-        ojs_issue_default_id: form.ojs_publish_mode === 'issue'
-          ? Number(form.ojs_issue_default_id) || null
-          : null,
-        ojs_timeout_ms: Number(form.ojs_timeout_ms) || 15000,
-      };
+    setErr(''); setOk('');
+    if (!name.trim())      return setErr('Journal name is required.');
+    if (!isEth(wallet))    return setErr('Enter a valid Ethereum address (0x…40 hex).');
 
-      const res = await fetch(`${API}/api/journals/${journalId}/ojs`, {
+    // OJS required for automation; if you want to allow “save without OJS”, relax these:
+    if (!isUrlLike(ojsBase))   return setErr('Enter a valid OJS Base URL starting with http/https.');
+    if (!ojsToken.trim())      return setErr('API token/key is required.');
+    if (!sectionDefaultId)     return setErr('Select acceptable (default) Section.');
+    if (!sectionUnaccId)       return setErr('Select Unacceptable Section.');
+    if (publishMode === 'issue' && !issueDefaultId) return setErr('Select a Default Issue for Issue mode.');
+
+    let createdId = null;
+
+    try {
+      setWorking(true);
+
+      // 1) create journal
+      const r1 = await fetch(`${API}/api/journals`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          contact_email: contactEmail.trim() || undefined,
+          wallet_address: norm(wallet),
+        }),
+      });
+      if (r1.status === 409) throw new Error('A journal with that slug already exists for this library.');
+      if (!r1.ok) throw new Error('Create failed.');
+      const j = await r1.json().catch(() => ({}));
+      createdId = j?.id;
+      if (!createdId) throw new Error('Journal created but id missing in response.');
+
+      // 2) verify OJS (optional but helpful; if you want to proceed even if verify fails, change logic)
+      const v = await runVerify(createdId, /*showErrors*/true);
+      if (!v.ok) throw new Error('Verification failed. Please check base URL, token, and permissions.');
+
+      // (Auto-pick defaults if not chosen—already required above)
+
+      // 3) save OJS
+      const r2 = await fetch(`${API}/api/journals/${createdId}/ojs`, {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          ojs_base_url: trimBase(ojsBase),
+          ojs_version_reported: ojsVersion.trim() || null,
+          ojs_auth_method: ojsAuth,
+          ojs_api_token: ojsToken.trim(),
+          ojs_section_default_id: Number(sectionDefaultId),
+          ojs_section_unacceptable_id: Number(sectionUnaccId),
+          ojs_publish_mode: publishMode,
+          ojs_issue_default_id: publishMode === 'issue' ? Number(issueDefaultId) : null,
+          ojs_galley_label_default: (galleyLabel.trim() || 'PDF').slice(0,50),
+          ojs_enabled: !!ojsEnabled,
+          ojs_timeout_ms: Number(timeoutMs) || 15000,
+          ojs_contact_email: contactOjsEmail.trim() || null,
+          ojs_notes: notes.trim() || null,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || 'Save failed');
+      const s2 = await r2.json().catch(() => ({}));
+      if (!r2.ok || s2?.error) throw new Error(s2?.error || 'Save OJS settings failed.');
+
+      setOk('Journal registered and OJS configured.');
+      // wipe and leave
+      setName(''); setContactEmail(''); setWallet('');
+      setOjsBase(''); setOjsVersion(''); setOjsAuth('bearer'); setOjsToken('');
+      setTimeoutMs('15000'); setGalleyLabel('PDF'); setContactOjsEmail('');
+      setOjsEnabled(true); setPublishMode('continuous');
+      setSectionDefaultId(''); setSectionUnaccId(''); setIssueDefaultId('');
+      setNotes('');
+      nav('/library/journal/dashboard');
+    } catch (e) {
+      setErr(e?.message || 'Registration failed.');
+      // rollback partial journal
+      if (createdId) {
+        try {
+          await fetch(`${API}/api/journals/${createdId}`, {
+            method: 'DELETE',
+            credentials: 'include',
+          });
+        } catch {}
       }
-      // Go back to journal dashboard after saving
-      nav('/library/journal/dashboard', { replace: true });
-    } catch (e2) {
-      setError(e2.message);
     } finally {
-      setSaving(false);
+      setWorking(false);
     }
   };
+
+  // Allow the user to manually “Verify & Load” sections/issues before submitting
+  const handleVerifyClick = async () => {
+    setErr(''); setOk('');
+    if (!isUrlLike(ojsBase))   return setErr('Enter a valid OJS Base URL starting with http/https.');
+    if (!ojsToken.trim())      return setErr('API token/key is required.');
+    // create a temporary journal to call verify? No—verify needs an id.
+    // Instead: tell the user verify runs during submission and suggest continuing.
+    // If you *really* want pre-verify, we’d need a backend endpoint that doesn’t require journal id.
+    setOk('Verification will run during registration. Continue when ready.');
+  };
+
+  if (checking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-sky-50 p-8">
+        <div className="text-gray-600">Checking your session…</div>
+      </div>
+    );
+  }
+
+  if (!authorized) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-sky-50 p-8">
+        <div className="max-w-md w-full p-6 bg-white border rounded-xl text-center space-y-4">
+          <h1 className="text-xl font-semibold">Sign-in required</h1>
+          <p className="text-gray-700">You must sign in to the Library portal before registering a journal.</p>
+          <div className="flex gap-3 justify-center">
+            <button onClick={() => nav('/')} className="px-4 py-2 border rounded-lg">Return to Main Page</button>
+            <button onClick={() => nav('/library/login')} className="px-4 py-2 bg-black text-white rounded-lg">Go to Library Login</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col items-center bg-sky-50 p-8">
       <div className="w-full max-w-3xl space-y-6">
         <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-semibold">Register Journal (OJS)</h1>
-          <button onClick={() => nav('/library/journal/dashboard')} className="px-3 py-2 border rounded-lg">
-            Back to Journal Dashboard
-          </button>
+          <h1 className="text-2xl font-semibold">Register a Journal</h1>
+          <div className="flex gap-2">
+            <button onClick={() => setHelpOpen(true)} className="px-3 py-2 border rounded-lg">Help</button>
+            <button onClick={() => nav('/library/journal/dashboard')} className="px-3 py-2 border rounded-lg">Journal Dashboard</button>
+          </div>
         </div>
 
-        <form className="p-4 border rounded-xl bg-white space-y-4" onSubmit={handleVerify}>
-          <h2 className="font-semibold">Connection</h2>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm mb-1">Journal ID (query)</label>
-              <input className="w-full border rounded-lg p-2 bg-gray-50" value={journalId || ''} readOnly />
+        <form onSubmit={onRegister} className="p-4 border rounded-xl bg-white space-y-6">
+          {/* BASIC */}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Journal name</label>
+              <input className="w-full border rounded-lg p-2" placeholder="Alexandria Review Journal"
+                value={name} onChange={(e)=>setName(e.target.value)} />
             </div>
-            <div>
-              <label className="block text-sm mb-1">OJS Base URL (context)</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="https://ojs.example.edu/index.php/journal"
-                value={form.ojs_base_url}
-                onChange={e=>update('ojs_base_url', e.target.value)}
-              />
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Contact email (optional)</label>
+              <input className="w-full border rounded-lg p-2" type="email" placeholder="editor@yourjournal.org"
+                value={contactEmail} onChange={(e)=>setContactEmail(e.target.value)} />
             </div>
-            <div>
-              <label className="block text-sm mb-1">OJS Version (reported)</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="3.4.x or 3.3.x"
-                value={form.ojs_version_reported}
-                onChange={e=>update('ojs_version_reported', e.target.value)}
-              />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-sm font-medium">Wallet address (required)</label>
+            <div className="flex gap-2">
+              <input className="flex-1 border rounded-lg p-2 font-mono"
+                placeholder="0x0000000000000000000000000000000000000000"
+                value={wallet} onChange={(e)=>setWallet(e.target.value)} />
+              <button type="button" onClick={connectWallet} className="px-3 py-2 border rounded-lg">Connect</button>
             </div>
-            <div>
-              <label className="block text-sm mb-1">Auth Method (declared)</label>
-              <select
-                className="w-full border rounded-lg p-2"
-                value={form.ojs_auth_method}
-                onChange={e=>update('ojs_auth_method', e.target.value)}
-              >
+            <p className="text-xs text-gray-600">Paste an address or click Connect to use a MetaMask account.</p>
+          </div>
+
+          {/* OJS */}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-sm font-medium">OJS Base URL (context)</label>
+              <input className="w-full border rounded-lg p-2"
+                placeholder="https://journal.alexandriareview.org"
+                value={ojsBase} onChange={(e)=>setOjsBase(e.target.value)} />
+              <p className="text-xs text-gray-600">For subdomain installs, the base is the journal URL (no /index.php needed).</p>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">OJS Version (reported)</label>
+              <input className="w-full border rounded-lg p-2" placeholder="3.4.0-2"
+                value={ojsVersion} onChange={(e)=>setOjsVersion(e.target.value)} />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Auth Method</label>
+              <select className="w-full border rounded-lg p-2"
+                value={ojsAuth} onChange={(e)=>setOjsAuth(e.target.value)}>
                 <option value="bearer">Bearer</option>
                 <option value="x-api-key">X-API-Key</option>
                 <option value="cookie">Cookie</option>
               </select>
+              {detectedAuth && <p className="text-xs text-gray-600">Detected: {detectedAuth}</p>}
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-sm mb-1">API Token / Key</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="Paste the service account token"
-                value={form.ojs_api_token}
-                onChange={e=>update('ojs_api_token', e.target.value)}
-              />
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">API Token / Key</label>
+              <input className="w-full border rounded-lg p-2" placeholder="Paste token or API key"
+                value={ojsToken} onChange={(e)=>setOjsToken(e.target.value)} />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Publish Mode</label>
+              <select className="w-full border rounded-lg p-2"
+                value={publishMode} onChange={(e)=>setPublishMode(e.target.value)}>
+                <option value="continuous">Continuous</option>
+                <option value="issue">Issue</option>
+              </select>
+            </div>
+
+            {publishMode === 'issue' && (
+              <div className="space-y-1">
+                <label className="text-sm font-medium">Default Issue</label>
+                <select className="w-full border rounded-lg p-2"
+                  value={issueDefaultId} onChange={(e)=>setIssueDefaultId(e.target.value)}>
+                  <option value="">— select —</option>
+                  {issues.map(i => <option key={i.id} value={i.id}>{i.title || `Issue #${i.id}`}</option>)}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Default Galley Label</label>
+              <input className="w-full border rounded-lg p-2" placeholder="PDF"
+                value={galleyLabel} onChange={(e)=>setGalleyLabel(e.target.value)} />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Timeout (ms)</label>
+              <input className="w-full border rounded-lg p-2" placeholder="15000"
+                value={timeoutMs} onChange={(e)=>setTimeoutMs(e.target.value)} />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-sm font-medium">OJS Contact Email (optional)</label>
+              <input className="w-full border rounded-lg p-2" type="email" placeholder="journal-admin@…"
+                value={contactOjsEmail} onChange={(e)=>setContactOjsEmail(e.target.value)} />
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-sm font-medium">Notes (optional)</label>
+              <textarea className="w-full border rounded-lg p-2" rows={3}
+                placeholder="Any instructions or context for your OJS integration…"
+                value={notes} onChange={(e)=>setNotes(e.target.value)} />
             </div>
           </div>
 
-          <div className="flex gap-3">
-            <button
-              type="submit"
-              disabled={!canVerify || verifying}
-              className="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-lg disabled:opacity-60"
-            >
-              {verifying ? 'Verifying…' : 'Verify Connection'}
+          {/* section pickers (populated after verify during submit; you can pre-populate later) */}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Section (acceptable)</label>
+              <select className="w-full border rounded-lg p-2"
+                value={sectionDefaultId} onChange={(e)=>setSectionDefaultId(e.target.value)}>
+                <option value="">— select —</option>
+                {sections.map(s => <option key={s.id} value={s.id}>{s.title} (#{s.id})</option>)}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Section (unacceptable)</label>
+              <select className="w-full border rounded-lg p-2"
+                value={sectionUnaccId} onChange={(e)=>setSectionUnaccId(e.target.value)}>
+                <option value="">— select —</option>
+                {sections.map(s => <option key={s.id} value={s.id}>{s.title} (#{s.id})</option>)}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" className="accent-black"
+                checked={ojsEnabled} onChange={(e)=>setOjsEnabled(e.target.checked)} />
+              <span className="text-sm">Enable automation for this journal</span>
+            </label>
+            <button type="button" onClick={handleVerifyClick} className="px-3 py-2 border rounded-lg">
+              Verify & Load Sections (info)
             </button>
           </div>
 
-          {verifyResult && (
-            <div className="mt-4 p-3 border rounded-lg bg-green-50 text-sm">
-              <div>Handshake: <strong>OK</strong></div>
-              {verifyResult.detectedAuthMethod && (
-                <div>Detected auth: <strong>{verifyResult.detectedAuthMethod}</strong></div>
-              )}
-              {Array.isArray(verifyResult.sections) && (
-                <div className="mt-2">
-                  Sections found: {verifyResult.sections.length}
-                </div>
-              )}
-              {Array.isArray(verifyResult.issues) && (
-                <div>
-                  Issues found: {verifyResult.issues.length}
-                </div>
-              )}
-            </div>
-          )}
-        </form>
+          {err && <p className="text-sm text-red-600">{err}</p>}
+          {ok  && <p className="text-sm text-green-700">{ok}</p>}
 
-        <form className="p-4 border rounded-xl bg-white space-y-4" onSubmit={handleSave}>
-          <h2 className="font-semibold">Placement & Options</h2>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm mb-1">Default Section (acceptable)</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="e.g., 1"
-                value={form.ojs_section_default_id}
-                onChange={e=>update('ojs_section_default_id', e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="block text-sm mb-1">Unacceptable Section</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="e.g., 2"
-                value={form.ojs_section_unacceptable_id}
-                onChange={e=>update('ojs_section_unacceptable_id', e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="block text-sm mb-1">Publish Mode</label>
-              <select
-                className="w-full border rounded-lg p-2"
-                value={form.ojs_publish_mode}
-                onChange={e=>update('ojs_publish_mode', e.target.value)}
-              >
-                <option value="continuous">Continuous</option>
-                <option value="issue">Issue-based</option>
-              </select>
-            </div>
-            {form.ojs_publish_mode === 'issue' && (
-              <div>
-                <label className="block text-sm mb-1">Default Issue ID</label>
-                <input
-                  className="w-full border rounded-lg p-2"
-                  placeholder="e.g., 12"
-                  value={form.ojs_issue_default_id}
-                  onChange={e=>update('ojs_issue_default_id', e.target.value)}
-                />
-              </div>
-            )}
-            <div>
-              <label className="block text-sm mb-1">Default Galley Label</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="PDF"
-                value={form.ojs_galley_label_default}
-                onChange={e=>update('ojs_galley_label_default', e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="block text-sm mb-1">Timeout (ms)</label>
-              <input
-                type="number"
-                className="w-full border rounded-lg p-2"
-                placeholder="15000"
-                value={form.ojs_timeout_ms}
-                onChange={e=>update('ojs_timeout_ms', e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="block text-sm mb-1">Contact Email</label>
-              <input
-                className="w-full border rounded-lg p-2"
-                placeholder="contact@journal.org"
-                value={form.ojs_contact_email}
-                onChange={e=>update('ojs_contact_email', e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="block text-sm mb-1">Enabled</label>
-              <select
-                className="w-full border rounded-lg p-2"
-                value={form.ojs_enabled ? '1' : '0'}
-                onChange={e=>update('ojs_enabled', e.target.value === '1')}
-              >
-                <option value="1">Enabled</option>
-                <option value="0">Disabled</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-sm mb-1">Notes</label>
-              <textarea
-                className="w-full border rounded-lg p-2"
-                rows={3}
-                placeholder="Any internal notes (staging/prod, account name, rotation policy, etc.)"
-                value={form.ojs_notes}
-                onChange={e=>update('ojs_notes', e.target.value)}
-              />
-            </div>
-          </div>
-
-          {error && <p className="text-sm text-red-600">{error}</p>}
-
-          <div className="flex gap-3 justify-end">
-            <button
-              type="submit"
-              disabled={!canSave || saving}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg disabled:opacity-60"
-            >
-              {saving ? 'Saving…' : 'Save Settings'}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => nav('/library/journal/dashboard')} className="px-3 py-2 border rounded-lg">
+              Cancel
+            </button>
+            <button type="submit" disabled={working || verifying}
+              className="px-4 py-2 rounded-lg text-white bg-black hover:bg-gray-900 disabled:opacity-60">
+              {working ? 'Registering…' : 'Register Journal'}
             </button>
           </div>
         </form>
       </div>
+
+      {/* HELP MODAL */}
+      {helpOpen && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50" onClick={() => setHelpOpen(false)}>
+          <div className="w-full max-w-2xl bg-white rounded-xl p-6 space-y-4" onClick={(e)=>e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">Journal Registration — Help</h2>
+              <button onClick={() => setHelpOpen(false)} className="px-3 py-1 border rounded-lg">Close</button>
+            </div>
+            <div className="space-y-3 text-gray-800">
+              <p><strong>OJS Base URL:</strong> For subdomain installs like <span className="font-mono">journal.alexandriareview.org</span>, use the full journal URL (no <span className="font-mono">/index.php/&lt;context&gt;</span>). For multi-journal path installs, include the context, e.g. <span className="font-mono">https://ojs.example.edu/index.php/journal</span>.</p>
+              <p><strong>Auth Method:</strong> OJS 3.4 often uses <em>Bearer</em>. OJS 3.3 often uses <em>X-API-Key</em>.</p>
+              <p><strong>API Token:</strong> Use a service token/key with permission to upload files, create galleys, and publish.</p>
+              <p><strong>Sections:</strong> Choose your normal “Articles” as <em>acceptable</em>, and an “Unacceptable” section (for auto-published but flagged items).</p>
+              <p><strong>Publish Mode:</strong> “Continuous” or “Issue” (choose default issue if Issue mode).</p>
+              <p><strong>Wallet:</strong> Paste any valid Ethereum address or connect with MetaMask.</p>
+              <p>During registration we verify the OJS connection and save settings. If any step fails, we cancel the registration so no partial journal remains.</p>
+            </div>
+            <div className="text-right">
+              <button onClick={() => setHelpOpen(false)} className="px-4 py-2 bg-black text-white rounded-lg">Got it</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

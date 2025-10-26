@@ -26,9 +26,8 @@ const LibraryDashboardPage   = lazy(() => import("./pages/library/LibraryDashboa
 const JournalDashboardPage   = lazy(() => import("./pages/library/journal/JournalDashboardPage.jsx"));
 const JournalRegistrationPage= lazy(() => import("./pages/library/journal/JournalRegistrationPage.jsx"));
 const ManageJournalsPage     = lazy(() => import("./pages/library/journal/ManageJournalsPage.jsx"));
-
-
-
+// import
+const JournalRegistrationHelpPage = lazy(() => import("./pages/library/journal/JournalRegistrationHelpPage.jsx"));
 
 // Reader
 const ReaderLandingPage      = lazy(() => import("./pages/reader/ReaderLandingPage.jsx"));
@@ -57,7 +56,6 @@ export default function App() {
           <Routes>
             {/* Home */}
             <Route path="/" element={<MainPage />} />
-
             {/* Author flow */}
             <Route path="/author/landing" element={<AuthorLandingPage />} />
             <Route path="/author/author-orcid-callback" element={<AuthorOrcidCallback />} />
@@ -82,6 +80,7 @@ export default function App() {
             <Route path="/library/journal/dashboard" element={<JournalDashboardPage />} />
             <Route path="/library/journal/register"  element={<JournalRegistrationPage />} />
             <Route path="/library/journal/manage"    element={<ManageJournalsPage />} />
+            <Route path="/library/journal/help" element={<JournalRegistrationHelpPage />} />
 
             {/* Reader */}
             <Route path="/reader/landing" element={<ReaderLandingPage />} />
