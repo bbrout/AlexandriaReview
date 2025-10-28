@@ -128,6 +128,36 @@ async function verifyOJS({ baseUrl, token, declaredAuth = 'bearer', timeoutMs = 
     );
   });
 
+// POST /api/journals/verify  — verify OJS without a journal id
+router.post('/verify', requireLibrary, async (req, res) => {
+  try {
+    const {
+      ojs_base_url,
+      ojs_api_token,
+      ojs_auth_method = 'bearer',
+      ojs_version_reported = null,
+      ojs_timeout_ms = 15000,
+    } = req.body || {};
+
+    if (!ojs_base_url || !ojs_api_token) {
+      return res.status(400).json({ ok: false, error: 'base_url_and_token_required' });
+    }
+
+    const result = await verifyOJS({
+      baseUrl: ojs_base_url,
+      token: ojs_api_token,
+      declaredAuth: ojs_auth_method,
+      timeoutMs: Number(ojs_timeout_ms) || 15000,
+    });
+
+    // mirror the shape used elsewhere
+    return res.status(result.ok ? 200 : 400).json(result);
+  } catch (e) {
+    console.error('temp verify error:', e);
+    return res.status(500).json({ ok: false, error: 'server_error' });
+  }
+});
+
 // POST /api/journals/:id/ojs/verify
 router.post('/:id/ojs/verify', requireLibrary, async (req, res) => {
   try {
@@ -184,8 +214,6 @@ router.post('/:id/ojs/verify', requireLibrary, async (req, res) => {
     res.status(500).json({ error: 'server_error' });
   }
 });
-
-
 
   // Create a journal for the logged-in library (wallet required)
   router.post('/', requireLibrary, (req, res) => {

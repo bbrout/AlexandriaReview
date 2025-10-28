@@ -23,7 +23,7 @@ export default function JournalRegistrationPage() {
       try {
         const r = await fetch(`${API}/api/debug/session`, { credentials: 'include', signal: ac.signal });
         const s = await r.json();
-        setAuthorized(!!(s?.accountId && s?.libraryId));
+        setAuthorized(!!s?.libraryId);
       } catch {
         setAuthorized(false);
       } finally {
@@ -119,9 +119,10 @@ export default function JournalRegistrationPage() {
   const onRegister = async (e) => {
     e.preventDefault();
     setErr(''); setOk('');
+    setOk('Registering journal… please wait a few seconds.');
+
     if (!name.trim())      return setErr('Journal name is required.');
     if (!isEth(wallet))    return setErr('Enter a valid Ethereum address (0x…40 hex).');
-
     // OJS required for automation; if you want to allow “save without OJS”, relax these:
     if (!isUrlLike(ojsBase))   return setErr('Enter a valid OJS Base URL starting with http/https.');
     if (!ojsToken.trim())      return setErr('API token/key is required.');
@@ -180,7 +181,7 @@ export default function JournalRegistrationPage() {
       });
       const s2 = await r2.json().catch(() => ({}));
       if (!r2.ok || s2?.error) throw new Error(s2?.error || 'Save OJS settings failed.');
-
+      setOk('');
       setOk('Journal registered and OJS configured.');
       // wipe and leave
       setName(''); setContactEmail(''); setWallet('');
@@ -207,15 +208,53 @@ export default function JournalRegistrationPage() {
   };
 
   // Allow the user to manually “Verify & Load” sections/issues before submitting
-  const handleVerifyClick = async () => {
-    setErr(''); setOk('');
-    if (!isUrlLike(ojsBase))   return setErr('Enter a valid OJS Base URL starting with http/https.');
-    if (!ojsToken.trim())      return setErr('API token/key is required.');
-    // create a temporary journal to call verify? No—verify needs an id.
-    // Instead: tell the user verify runs during submission and suggest continuing.
-    // If you *really* want pre-verify, we’d need a backend endpoint that doesn’t require journal id.
-    setOk('Verification will run during registration. Continue when ready.');
-  };
+
+const handleVerifyClick = async () => {
+  setErr(''); setOk('');
+  if (!isEth(wallet)) { setErr('A valid Ethereum wallet address is required to verify.'); return; }
+  if (!isUrlLike(ojsBase))   { setErr('Enter a valid OJS Base URL starting with http/https.'); return; }
+  if (!ojsToken.trim())      { setErr('API token/key is required.'); return; }
+
+  try {
+    setVerifying(true);
+    setOk('');
+    setOk('Verifying OJS connection… please wait a few seconds.');
+    const r = await fetch(`${API}/api/journals/verify`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ojs_base_url: trimBase(ojsBase),
+        ojs_api_token: ojsToken.trim(),
+        ojs_auth_method: ojsAuth,
+        ojs_version_reported: ojsVersion.trim() || null,
+        ojs_timeout_ms: Number(timeoutMs) || 15000,
+      }),
+    });
+    const data = await r.json().catch(() => ({}));
+
+    if (!r.ok || !data?.ok) {
+      setErr(data?.error || 'Verification failed.');
+      setSections([]); setIssues([]); setDetectedAuth(null);
+      return;
+    }
+
+    setOk('');
+    setDetectedAuth(data.detectedAuthMethod || null);
+    setSections(Array.isArray(data.sections) ? data.sections : []);
+    if (!Array.isArray(data.sections) || !data.sections.length) {
+      setErr('No sections found in your OJS journal. Please create at least one section in OJS, then click Verify again.');
+    }
+    setIssues(Array.isArray(data.issues) ? data.issues : []);
+    setOk('OJS verified. Sections & issues loaded.');
+
+    setOk('OJS verified. Sections & issues loaded.');
+  } catch (e) {
+    setErr(e?.message || 'Network error during verify.');
+  } finally {
+    setVerifying(false);
+  }
+};
 
   if (checking) {
     return (
@@ -256,7 +295,7 @@ export default function JournalRegistrationPage() {
           <div className="grid sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-sm font-medium">Journal name</label>
-              <input className="w-full border rounded-lg p-2" placeholder="Alexandria Review Journal"
+              <input className="w-full border rounded-lg p-2" placeholder="Journal name here"
                 value={name} onChange={(e)=>setName(e.target.value)} />
             </div>
             <div className="space-y-1">
@@ -267,7 +306,7 @@ export default function JournalRegistrationPage() {
           </div>
 
           <div className="space-y-1">
-            <label className="text-sm font-medium">Wallet address (required)</label>
+            <label className="text-sm font-medium">Wallet address (required to verify & register)</label>
             <div className="flex gap-2">
               <input className="flex-1 border rounded-lg p-2 font-mono"
                 placeholder="0x0000000000000000000000000000000000000000"
@@ -282,7 +321,7 @@ export default function JournalRegistrationPage() {
             <div className="space-y-1">
               <label className="text-sm font-medium">OJS Base URL (context)</label>
               <input className="w-full border rounded-lg p-2"
-                placeholder="https://journal.alexandriareview.org"
+                placeholder="https://yourjournal.org"
                 value={ojsBase} onChange={(e)=>setOjsBase(e.target.value)} />
               <p className="text-xs text-gray-600">For subdomain installs, the base is the journal URL (no /index.php needed).</p>
             </div>
@@ -356,22 +395,36 @@ export default function JournalRegistrationPage() {
             </div>
           </div>
 
-          {/* section pickers (populated after verify during submit; you can pre-populate later) */}
-          <div className="grid sm:grid-cols-2 gap-3">
+          {/* instruction above sections */}
+          <p className="text-sm text-gray-600 -mt-2">
+            Press <em>Verify &amp; Load Sections</em> to import your journal’s sections from OJS, then choose the appropriate ones below.
+          </p>
+
+          {/* section pickers */}
+          <div className="grid sm:grid-cols-2 gap-3 mt-1">
             <div className="space-y-1">
               <label className="text-sm font-medium">Section (acceptable)</label>
               <select className="w-full border rounded-lg p-2"
                 value={sectionDefaultId} onChange={(e)=>setSectionDefaultId(e.target.value)}>
                 <option value="">— select —</option>
-                {sections.map(s => <option key={s.id} value={s.id}>{s.title} (#{s.id})</option>)}
-              </select>
+                {sections.map(s => (
+                  <option key={s.id} value={String(s.id)}>
+                    {(s.title && s.title.trim()) ? s.title : String(s.id)}
+                  </option>
+                ))}
+             </select>
             </div>
+
             <div className="space-y-1">
               <label className="text-sm font-medium">Section (unacceptable)</label>
               <select className="w-full border rounded-lg p-2"
                 value={sectionUnaccId} onChange={(e)=>setSectionUnaccId(e.target.value)}>
                 <option value="">— select —</option>
-                {sections.map(s => <option key={s.id} value={s.id}>{s.title} (#{s.id})</option>)}
+                {sections.map(s => (
+                  <option key={s.id} value={String(s.id)}>
+                    {(s.title && s.title.trim()) ? s.title : String(s.id)}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -394,7 +447,8 @@ export default function JournalRegistrationPage() {
             <button type="button" onClick={() => nav('/library/journal/dashboard')} className="px-3 py-2 border rounded-lg">
               Cancel
             </button>
-            <button type="submit" disabled={working || verifying}
+
+            <button type="submit" disabled={working || verifying || !sections.length || !sectionDefaultId || !sectionUnaccId}
               className="px-4 py-2 rounded-lg text-white bg-black hover:bg-gray-900 disabled:opacity-60">
               {working ? 'Registering…' : 'Register Journal'}
             </button>
@@ -414,7 +468,7 @@ export default function JournalRegistrationPage() {
               <p><strong>OJS Base URL:</strong> For subdomain installs like <span className="font-mono">journal.alexandriareview.org</span>, use the full journal URL (no <span className="font-mono">/index.php/&lt;context&gt;</span>). For multi-journal path installs, include the context, e.g. <span className="font-mono">https://ojs.example.edu/index.php/journal</span>.</p>
               <p><strong>Auth Method:</strong> OJS 3.4 often uses <em>Bearer</em>. OJS 3.3 often uses <em>X-API-Key</em>.</p>
               <p><strong>API Token:</strong> Use a service token/key with permission to upload files, create galleys, and publish.</p>
-              <p><strong>Sections:</strong> Choose your normal “Articles” as <em>acceptable</em>, and an “Unacceptable” section (for auto-published but flagged items).</p>
+              <p><strong>Sections:</strong> Section names are loaded directly from your OJS journal when you click <em>Verify &amp; Load Sections</em>. If no sections are returned, create at least one section in OJS and try again.</p>
               <p><strong>Publish Mode:</strong> “Continuous” or “Issue” (choose default issue if Issue mode).</p>
               <p><strong>Wallet:</strong> Paste any valid Ethereum address or connect with MetaMask.</p>
               <p>During registration we verify the OJS connection and save settings. If any step fails, we cancel the registration so no partial journal remains.</p>

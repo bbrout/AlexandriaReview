@@ -26,6 +26,10 @@ const LibraryDashboardPage   = lazy(() => import("./pages/library/LibraryDashboa
 const JournalDashboardPage   = lazy(() => import("./pages/library/journal/JournalDashboardPage.jsx"));
 const JournalRegistrationPage= lazy(() => import("./pages/library/journal/JournalRegistrationPage.jsx"));
 const ManageJournalsPage     = lazy(() => import("./pages/library/journal/ManageJournalsPage.jsx"));
+const SelectJournalsPage     = lazy(() => import("./pages/library/journal/SelectJournalsPage.jsx"));
+
+
+
 // import
 const JournalRegistrationHelpPage = lazy(() => import("./pages/library/journal/JournalRegistrationHelpPage.jsx"));
 
@@ -81,6 +85,7 @@ export default function App() {
             <Route path="/library/journal/register"  element={<JournalRegistrationPage />} />
             <Route path="/library/journal/manage"    element={<ManageJournalsPage />} />
             <Route path="/library/journal/help" element={<JournalRegistrationHelpPage />} />
+            <Route path="/library/journal/select" element={<SelectJournalsPage />} />
 
             {/* Reader */}
             <Route path="/reader/landing" element={<ReaderLandingPage />} />
