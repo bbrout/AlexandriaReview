@@ -11,6 +11,7 @@ import libraryAuthRouter from './routes/libraryAuth.js';
 import libraryAdminRouter from './routes/libraryAdmin.js';
 import crypto from 'crypto';
 import journalsRouter from './routes/journals.js';
+import reviewerRouter from './routes/reviewerRoutes.js';
 
 // Top of file (after imports), add:
 process.on('unhandledRejection', (e) => { console.error('[UNHANDLED REJECTION]', e); });
@@ -45,30 +46,46 @@ const ALLOWED_ORIGINS = new Set([
   'http://127.0.0.1:5173',
 ]);
 
+
+// --- CORS allowlist ---
+const allowHost = (host) =>
+  host === 'alexandriareview.org' ||
+  host.endsWith('.alexandriareview.org');
+
 const corsOptions = {
   origin(origin, cb) {
-    // allow no-origin requests (curl, healthchecks)
-    if (!origin || ALLOWED_ORIGINS.has(origin)) return cb(null, true);
-    return cb(new Error(`CORS blocked: ${origin}`));
+    // No-origin (curl/healthchecks) is okay
+    if (!origin) return cb(null, true);
+    try {
+      const { hostname, protocol } = new URL(origin);
+      const okProto = protocol === 'https:'; // you’re serving over https
+      const okHost  = allowHost(hostname);
+      const allowed = okProto && okHost;
+      if (allowed) return cb(null, true);
+      console.warn('[CORS] blocked origin:', origin);
+      return cb(new Error(`CORS blocked: ${origin}`));
+    } catch {
+      console.warn('[CORS] bad origin header:', origin);
+      return cb(new Error('CORS blocked: bad origin'));
+    }
   },
   credentials: true,
   methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
   allowedHeaders: ['Content-Type','Authorization','X-Requested-With','Accept'],
 };
 
-// ---- Preflight handler FIRST (no path pattern; works with Express 5) ----
+// Preflight first
 const preflight = cors(corsOptions);
-
 app.use((req, res, next) => {
   if (req.method === 'OPTIONS') {
-    // Let cors set ACAO/ACAM/ACAH, then reply 204
     return preflight(req, res, () => res.sendStatus(204));
   }
   next();
 });
 
-// Apply CORS to actual requests AFTER preflights
+// Apply CORS to real requests (must be BEFORE routes)
 app.use(cors(corsOptions));
+
 
 app.use((req, _res, next) => {
   if (process.env.DEBUG_API === '1') {
@@ -151,14 +168,17 @@ const BASE_URL = process.env.BASE_URL || 'https://alexandriareview.org';
 
 // --- sessions (must be before routers) ---
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'dev-secret',
+  name: 'ARSESS',
+  secret: process.env.SESSION_SECRET || 'dev-change-me',
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    sameSite: 'none',   // allow cross-site (www → ar-api)
-    secure: true,       // required when SameSite=None over HTTPS
-  },
+    secure: true,              // required with SameSite=None
+    sameSite: 'none',          // cross-site requests (www <-> ar-api)
+    domain: '.alexandriareview.org', // share across subdomains
+    maxAge: 30 * 60 * 1000,
+  }
 }));
 
 // --- DEBUG: what session does the server see? ---
@@ -184,7 +204,7 @@ app.use('/api/journals', journalsRouter(db));
 app.use('/api/libraries', libraryAdminRouter(db));
 app.use('/api/library-auth', libraryAuthRouter(db, { sendMail, BASE_URL }));
 app.use('/api',            libraryAdminRouter(db));          // <-- this line must exist
-
+app.use('/api', reviewerRouter(db));
 
 // ---------------------------------------
 
@@ -222,7 +242,6 @@ app.get('/api/health/authors', (req, res) => {
 });
 
 
-// ----- ORCID exchange -----
 // ----- ORCID exchange -----
 app.post('/api/orcid/exchange', async (req, res) => {
   try {

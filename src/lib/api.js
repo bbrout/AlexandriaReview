@@ -1,32 +1,18 @@
 // src/lib/api.js
 export const API_BASE = import.meta.env.VITE_API_BASE || "";
 
-export function api(path, opts = {}) {
-  const { method = "GET", headers = {}, body } = opts;
-
-  console.log("API_BASE at runtime:", API_BASE);
-
-  const finalHeaders = { ...headers };
-  if (body && !finalHeaders["Content-Type"]) {
-    finalHeaders["Content-Type"] = "application/json";
-  }
-
-  return fetch(`${API_BASE}${path}`, {
-    method,
-    headers: finalHeaders,
-    body,
-    // If your backend uses cookies/sessions, uncomment:
-    // credentials: "include",
+/** Low-level fetch that always includes session cookies */
+export const api = (path, init = {}) =>
+  fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
+    credentials: 'include', // send session cookie (ARSESS)
   });
-}
 
-export async function apiJson(path, opts = {}) {
-  const res = await api(path, opts);
+/** Helper that returns { ok, status, json } */
+export const apiJson = async (path, init = {}) => {
+  const resp = await api(path, init);
   let json = null;
-  try {
-    json = await res.json();
-  } catch {
-    // non-JSON response: leave json as null
-  }
-  return { ok: res.ok, status: res.status, json, raw: res };
-}
+  try { json = await resp.json(); } catch { /* non-JSON */ }
+  return { ok: resp.ok, status: resp.status, json };
+};
