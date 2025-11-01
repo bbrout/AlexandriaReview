@@ -81,89 +81,87 @@ export default function ReviewerOrcidCallback() {
   };
 
   // Perform the exchange, then confirm in DB
-  React.useEffect(() => {
-    let aborted = false;
+  
+React.useEffect(() => {
+  let aborted = false;
 
-    (async () => {
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const code  = params.get("code")  || "";
-        const state = params.get("state") || "";
+  (async () => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code  = params.get("code")  || "";
+      const state = params.get("state") || "";
 
-        if (!code || !state) {
-          setExStatus(400);
-          setExJson({ ok: false, error: "missing_code_or_state" });
-          setStatus("Missing ORCID code or state.");
-          setCanProceed(false);
-          return;
-        }
-
-        // Capture exact request in debug panel
-        setExReq({
-          url: "/api/reviewer/orcid/exchange",
-          method: "POST",
-          body: { code, state },
-          ts: new Date().toISOString(),
-        });
-
-        setStatus("Exchanging ORCID code…");
-        const ex = await api("/api/reviewer/orcid/exchange", {
-          method: "POST",
-          body: JSON.stringify({ code, state }), // send BOTH
-        });
-
-        let exBody = null;
-        try {
-          exBody = await ex.json();
-        } catch {
-          exBody = { raw: (await ex.text()).slice(0, 200) };
-        }
-
-        setExStatus(ex.status);
-        setExJson(exBody);
-
-        if (!ex.ok || !exBody?.ok) {
-          setExError(exBody?.error || `HTTP ${ex.status}`);
-          setStatus("Token exchange failed.");
-          setCanProceed(false);
-          return;
-        }
-
-        // Prefer wallet from server, fallback to what we stored earlier
-        const walletServer = exBody.wallet ? norm(exBody.wallet) : "";
-        const walletLocal  = norm(sessionStorage.getItem("wallet") || "");
-        const wallet       = walletServer || walletLocal;
-
-        // keep for retries
-        walletRef.current = wallet;
-
-        if (!isEth(wallet)) {
-          setStatus("Exchange ok, but missing/invalid wallet to confirm record.");
-          setCanProceed(false);
-          return;
-        }
-
-        // Confirm in DB
-        if (aborted) return;
-        setStatus("Confirming reviewer record…");
-        await doCheckReviewer(wallet);
-      } catch (e) {
-        setExError(String(e));
-        setStatus("Unexpected error in callback.");
+      if (!code || !state) {
+        setExStatus(400);
+        setExJson({ ok: false, error: "missing_code_or_state" });
+        setStatus("Missing ORCID code or state.");
         setCanProceed(false);
+        return;
       }
-    })();
 
-    return () => { aborted = true; };
-  }, []); // run once per landing
+      setStatus("Exchanging ORCID code…");
+      const ex = await api("/api/reviewer/orcid/exchange", {
+        method: "POST",
+        body: JSON.stringify({ code, state }),
+      });
 
-  // Auto-proceed when not debugging
-  React.useEffect(() => {
-    if (!DEBUG && canProceed) {
-      localStorage.setItem("postOrcidReturn", "/reviewer/landing");
-      navigate("/reviewer/landing", { replace: true });
+      let exBody = null;
+      try { exBody = await ex.json(); }
+      catch { exBody = { raw: (await ex.text()).slice(0, 200) }; }
+
+      setExStatus(ex.status);
+      setExJson(exBody);
+
+      if (!ex.ok || !exBody?.ok) {
+        setExError(exBody?.error || `HTTP ${ex.status}`);
+        setStatus("Token exchange failed.");
+        setCanProceed(false);
+        return;
+      }
+
+      const walletServer = exBody.wallet ? norm(exBody.wallet) : "";
+      const walletLocal  = norm(sessionStorage.getItem("wallet") || "");
+      const wallet       = walletServer || walletLocal;
+
+      if (!isEth(wallet)) {
+        setStatus("Exchange ok, but missing/invalid wallet to confirm record.");
+        setCanProceed(false);
+        return;
+      }
+
+      if (aborted) return;
+
+      // Confirm in DB, then go **directly** to dashboard
+      setStatus("Confirming reviewer record…");
+      const resp = await api(`/api/check-reviewer/${encodeURIComponent(wallet)}`);
+      setChkStatus(resp.status);
+
+      let body = null;
+      try { body = await resp.json(); }
+      catch { body = { raw: (await resp.text()).slice(0, 200) }; }
+
+      setChkJson(body);
+
+      if (resp.ok && body?.exists && (body?.orcidId || body?.orcid_id)) {
+        const oid = body.orcidId || body.orcid_id;
+        localStorage.setItem("orcid_id", oid);
+        navigate("/reviewer-dashboard", { replace: true });
+        return;
+      }
+
+      setStatus("Record not confirmed yet (or request failed).");
+      setCanProceed(false);
+    } catch (e) {
+      setExError(String(e));
+      setStatus("Unexpected error in callback.");
+      setCanProceed(false);
     }
-  }, [DEBUG, canProceed, navigate]);
+  })();
+
+  return () => { aborted = true; };
+}, []); // run once on mount
+
+  // (No auto-return; callback routes directly to dashboard on success)
 
   const goPortal = () => navigate("/reviewer");
   const goHome   = () => navigate("/");
@@ -230,7 +228,7 @@ export default function ReviewerOrcidCallback() {
               cursor: "pointer",
             }}
           >
-            Back to Reviewer Portal
+            Back to Reviewer Registration
           </button>
           <button
             onClick={goHome}
