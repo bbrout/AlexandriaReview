@@ -374,5 +374,202 @@ router.delete('/:id', requireLibrary, (req, res) => {
   );
 });
 
+  // ----------------------------------------------------------
+  // Journal terms (Dewey + percentage ask)
+  //
+  // Table: journal_terms
+  //   id, journal_id, version, initial_ask_percent,
+  //   class_code, division_code,
+  //   section_code1..section_code5,
+  //   max_gas_price_gwei, created_at
+  //
+  // Routes:
+  //   GET  /api/journals/:id/terms   -> latest version
+  //   POST /api/journals/:id/terms   -> create new version
+  // ----------------------------------------------------------
+
+  // GET /api/journals/:id/terms  — latest terms for this journal
+  router.get('/:id/terms', requireLibrary, async (req, res) => {
+    try {
+      const journalId = Number(req.params.id || 0);
+      if (!journalId) {
+        return res.status(400).json({ ok: false, error: 'invalid_journal_id' });
+      }
+
+      // Ensure journal belongs to this library
+      const [jrows] = await db
+        .promise()
+        .query(
+          'SELECT id, library_id FROM journals WHERE id=? AND library_id=?',
+          [journalId, req.libraryId]
+        );
+
+      if (!jrows || !jrows.length) {
+        return res.status(404).json({ ok: false, error: 'journal_not_found' });
+      }
+
+      const [rows] = await db
+        .promise()
+        .query(
+          `
+          SELECT
+            id,
+            journal_id,
+            version,
+            initial_ask_percent,
+            class_code,
+            division_code,
+            section_code1,
+            section_code2,
+            section_code3,
+            section_code4,
+            section_code5,
+            max_gas_price_gwei,
+            created_at
+          FROM journal_terms
+          WHERE journal_id = ?
+          ORDER BY version DESC
+          LIMIT 1
+          `,
+          [journalId]
+        );
+
+      if (!rows || !rows.length) {
+        // "No terms yet" is not an error; frontend can show setup form
+        return res.json({ ok: true, terms: null });
+      }
+
+      return res.json({ ok: true, terms: rows[0] });
+    } catch (e) {
+      console.error('GET /api/journals/:id/terms error', e);
+      return res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // POST /api/journals/:id/terms  — create new terms version
+  router.post('/:id/terms', requireLibrary, async (req, res) => {
+    try {
+      const journalId = Number(req.params.id || 0);
+      if (!journalId) {
+        return res.status(400).json({ ok: false, error: 'invalid_journal_id' });
+      }
+
+      // Ensure journal belongs to this library
+      const [jrows] = await db
+        .promise()
+        .query(
+          'SELECT id, library_id FROM journals WHERE id=? AND library_id=?',
+          [journalId, req.libraryId]
+        );
+      if (!jrows || !jrows.length) {
+        return res.status(404).json({ ok: false, error: 'journal_not_found' });
+      }
+
+      const body = req.body || {};
+      const {
+        initial_ask_percent,
+        class_code,
+        division_code,
+        section_codes = [],
+        max_gas_price_gwei,
+      } = body;
+
+      // ----- validation -----
+      const pct = Number(initial_ask_percent);
+      if (Number.isNaN(pct) || pct < 0 || pct > 50) {
+        return res.status(400).json({
+          ok: false,
+          error: 'initial_ask_percent_must_be_between_0_and_50',
+        });
+      }
+
+      const classCode = String(class_code || '').trim();
+      const divisionCode = String(division_code || '').trim();
+      if (!classCode || !divisionCode) {
+        return res.status(400).json({
+          ok: false,
+          error: 'class_code_and_division_code_required',
+        });
+      }
+
+      let secs = Array.isArray(section_codes) ? section_codes : [];
+      secs = secs
+        .map((s) => String(s || '').trim())
+        .filter((s) => s.length > 0);
+      // unique + max 5
+      secs = [...new Set(secs)].slice(0, 5);
+
+      const sec1 = secs[0] || null;
+      const sec2 = secs[1] || null;
+      const sec3 = secs[2] || null;
+      const sec4 = secs[3] || null;
+      const sec5 = secs[4] || null;
+
+      let gas = max_gas_price_gwei != null ? Number(max_gas_price_gwei) : 50.0;
+      if (Number.isNaN(gas) || gas <= 0) {
+        gas = 50.0;
+      }
+
+      // determine next version
+      const [[vrow]] = await db
+        .promise()
+        .query(
+          'SELECT COALESCE(MAX(version), 0) AS max_version FROM journal_terms WHERE journal_id=?',
+          [journalId]
+        );
+      const nextVersion = (vrow?.max_version || 0) + 1;
+
+      // insert terms
+      const [result] = await db
+        .promise()
+        .query(
+          `
+          INSERT INTO journal_terms (
+            journal_id,
+            version,
+            initial_ask_percent,
+            class_code,
+            division_code,
+            section_code1,
+            section_code2,
+            section_code3,
+            section_code4,
+            section_code5,
+            max_gas_price_gwei,
+            created_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?, NOW())
+          `,
+          [
+            journalId,
+            nextVersion,
+            pct,
+            classCode,
+            divisionCode,
+            sec1,
+            sec2,
+            sec3,
+            sec4,
+            sec5,
+            gas,
+          ]
+        );
+
+      // re-read inserted row
+      const [rows] = await db
+        .promise()
+        .query('SELECT * FROM journal_terms WHERE id=?', [
+          result.insertId,
+        ]);
+
+      return res.status(201).json({
+        ok: true,
+        terms: rows && rows[0] ? rows[0] : null,
+      });
+    } catch (e) {
+      console.error('POST /api/journals/:id/terms error', e);
+      return res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
   return router;
 }
