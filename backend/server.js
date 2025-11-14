@@ -1,4 +1,10 @@
-// backend/server.js (ESM clean version)
+// backend/server.js (ESM)
+// ----------------------
+// Fully updated to use Library of Congress JSON‑LD endpoints (id.loc.gov)
+// and preserve your existing routes (journals, reviewer, library-auth, etc.).
+// No top-level await. No cheerio scraping. CORS/session config unchanged.
+
+// ===== imports =====
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -7,58 +13,46 @@ import cors from 'cors';
 import mysql from 'mysql2';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
+import crypto from 'crypto';
+import fetch from 'node-fetch';
+
+// routers
 import libraryAuthRouter from './routes/libraryAuth.js';
 import libraryAdminRouter from './routes/libraryAdmin.js';
-import crypto from 'crypto';
 import journalsRouter from './routes/journals.js';
 import reviewerRouter from './routes/reviewerRoutes.js';
+import deweyRouter from "./routes/deweyRoutes.js";
 
-// Top of file (after imports), add:
+console.log("[SERVER] Starting Alexandria API server");
+
+// ===== process error guards =====
 process.on('unhandledRejection', (e) => { console.error('[UNHANDLED REJECTION]', e); });
 process.on('uncaughtException', (e) => { console.error('[UNCAUGHT EXCEPTION]', e); });
 
-
-// ----- resolve __dirname in ESM -----
+// ===== __dirname (ESM) =====
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
 
-// ----- env -----
+// ===== env =====
 dotenv.config({ path: path.join(__dirname, '../.env') });
 
-// ----- config / flags -----
+// ===== flags/log =====
 const DEBUG = process.env.DEBUG_API === '1';
 const log = (...args) => { if (DEBUG) console.log('[DEBUG]', ...args); };
 
-// ----- app & CORS -----
+// ===== app & CORS =====
 const app = express();
-
-// trust proxy (needed for Secure cookies behind nginx)
 app.set('trust proxy', 1);
-
-// vary by origin for caches
 app.use((req, res, next) => { res.setHeader('Vary', 'Origin'); next(); });
 
-// CORS options
-const ALLOWED_ORIGINS = new Set([
-  'https://www.alexandriareview.org',
-  'https://alexandriareview.org',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-]);
-
-
-// --- CORS allowlist ---
-const allowHost = (host) =>
-  host === 'alexandriareview.org' ||
-  host.endsWith('.alexandriareview.org');
-
+// allow *.alexandriareview.org over https and local dev
+const allowHost = (host) => host === 'alexandriareview.org' || host.endsWith('.alexandriareview.org');
 const corsOptions = {
   origin(origin, cb) {
-    // No-origin (curl/healthchecks) is okay
-    if (!origin) return cb(null, true);
+    if (!origin) return cb(null, true); // curl/healthchecks
     try {
       const { hostname, protocol } = new URL(origin);
-      const okProto = protocol === 'https:'; // you’re serving over https
+      const okProto = protocol === 'https:'; // production is https
       const okHost  = allowHost(hostname);
       const allowed = okProto && okHost;
       if (allowed) return cb(null, true);
@@ -74,19 +68,12 @@ const corsOptions = {
   allowedHeaders: ['Content-Type','Authorization','X-Requested-With','Accept'],
 };
 
-// Preflight first
+// preflight first, then main cors
 const preflight = cors(corsOptions);
-app.use((req, res, next) => {
-  if (req.method === 'OPTIONS') {
-    return preflight(req, res, () => res.sendStatus(204));
-  }
-  next();
-});
-
-// Apply CORS to real requests (must be BEFORE routes)
+app.use((req, res, next) => { if (req.method === 'OPTIONS') return preflight(req, res, () => res.sendStatus(204)); next(); });
 app.use(cors(corsOptions));
 
-
+// debug request log
 app.use((req, _res, next) => {
   if (process.env.DEBUG_API === '1') {
     if (req.method === 'OPTIONS') {
@@ -101,13 +88,12 @@ app.use((req, _res, next) => {
   next();
 });
 
-
-// (then) parsers and logging
+// parsers
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 if (DEBUG) app.use((req, _res, next) => { console.log('[REQ]', req.method, req.url); next(); });
 
-// ----- db pool (MySQL, not SQLite) -----
+// ===== db pool (MySQL) =====
 const db = mysql.createPool({
   host: process.env.DB_HOST,
   port: Number(process.env.DB_PORT || 3306),
@@ -119,7 +105,6 @@ const db = mysql.createPool({
   queueLimit: 0,
 });
 
-// health check connect-on-boot
 db.getConnection((err, conn) => {
   if (err) {
     console.error('❌ MySQL connect failed:', err.code, err.message);
@@ -129,44 +114,28 @@ db.getConnection((err, conn) => {
   }
 });
 
-// ----- mailer -----
+// ===== mailer =====
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
   port: Number(process.env.SMTP_PORT || 587),
-  secure: Number(process.env.SMTP_PORT) === 465, // true for 465, false for 587/STARTTLS
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS,
-  },
+  secure: Number(process.env.SMTP_PORT) === 465,
+  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
 });
-
-// check SMTP connection at startup
-transporter.verify((err, success) => {
-  if (err) {
-    console.error('[MAIL:verify:error]', err.message);
-  } else {
-    console.log('[MAIL:verify] SMTP ready');
-  }
+transporter.verify((err) => {
+  if (err) console.error('[MAIL:verify:error]', err.message);
+  else console.log('[MAIL:verify] SMTP ready');
 });
-
 const sendMail = async (to, subject, text) => {
   try {
-    const info = await transporter.sendMail({
-      from: process.env.SMTP_FROM || process.env.SMTP_USER,
-      to,
-      subject,
-      text,
-    });
+    const info = await transporter.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, to, subject, text });
     console.log('[MAIL:sent]', info.messageId);
   } catch (err) {
     console.error('[MAIL:error]', err.message);
   }
 };
 
-// keep BASE_URL as-is
+// ===== sessions =====
 const BASE_URL = process.env.BASE_URL || 'https://alexandriareview.org';
-
-// --- sessions (must be before routers) ---
 app.use(session({
   name: 'ARSESS',
   secret: process.env.SESSION_SECRET || 'dev-change-me',
@@ -174,78 +143,71 @@ app.use(session({
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
-    secure: true,              // required with SameSite=None
-    sameSite: 'none',          // cross-site requests (www <-> ar-api)
-    domain: '.alexandriareview.org', // share across subdomains
+    secure: true,             // SameSite=None requires secure
+    sameSite: 'none',         // cross-site (www <-> ar-api)
+    domain: '.alexandriareview.org',
     maxAge: 30 * 60 * 1000,
-  }
+  },
 }));
 
-// --- DEBUG: what session does the server see? ---
+// debug session endpoint
 app.get('/api/debug/session', (req, res) => {
   const info = {
     sessionID: req.sessionID || null,
     hasSession: !!req.session,
     accountId: req.session?.accountId ?? null,
     libraryId: req.session?.libraryId ?? null,
-    // origin we saw (useful to spot CORS mismatches)
     origin: req.get('Origin') || null,
     cookiePresent: !!req.headers.cookie,
   };
-  if (process.env.DEBUG_API === '1') {
-    console.log('[DEBUG:/api/debug/session]', info);
-  }
+  if (process.env.DEBUG_API === '1') console.log('[DEBUG:/api/debug/session]', info);
   res.json(info);
 });
 
-
-// mount routers AFTER db & sessions
+// ===== routers (mount after db & sessions) =====
 app.use('/api/journals', journalsRouter(db));
 app.use('/api/libraries', libraryAdminRouter(db));
 app.use('/api/library-auth', libraryAuthRouter(db, { sendMail, BASE_URL }));
-app.use('/api',            libraryAdminRouter(db));          // <-- this line must exist
+app.use('/api', libraryAdminRouter(db));   // required by your previous code
 app.use('/api', reviewerRouter(db));
+app.use("/api/dewey", deweyRouter(db));
 
-// ---------------------------------------
+app.get("/api/__whoami", (req, res) => {
+  res.json({
+    ok: true,
+    message: "Hello from THIS backend",
+    pid: process.pid,
+  });
+});
 
-// quick DB ping
+
+// ===== health =====
 app.get('/api/health/db', (req, res) => {
   if (DEBUG) console.log('[DEBUG] /api/health/db hit');
   db.query('SELECT DATABASE() AS db, NOW() AS now', (err, rows) => {
-    if (err) {
-      console.error('[DEBUG] DB ping error:', err.code, err.message);
-      return res.status(500).json({ db_connected: false, error: err.code || 'DB error' });
-    }
+    if (err) return res.status(500).json({ db_connected: false, error: err.code || 'DB error' });
     if (DEBUG) console.log('[DEBUG] DB ping ok:', rows[0]);
-    return res.json({ db_connected: true, info: rows[0] });
+    res.json({ db_connected: true, info: rows[0] });
   });
 });
 
 app.get('/api/health/authors', (req, res) => {
   if (DEBUG) console.log('[DEBUG] /api/health/authors hit');
   db.query("SHOW TABLES LIKE 'authors'", (err, tables) => {
-    if (err) {
-      console.error('[DEBUG] SHOW TABLES error:', err.code, err.message);
-      return res.status(500).json({ ok: false, error: err.code });
-    }
+    if (err) return res.status(500).json({ ok: false, error: err.code });
     const exists = tables && tables.length > 0;
     if (!exists) return res.json({ exists: false });
-    db.query("SELECT COUNT(*) AS cnt FROM authors", (err2, rows) => {
-      if (err2) {
-        console.error('[DEBUG] COUNT authors error:', err2.code, err2.message);
-        return res.status(500).json({ ok: false, error: err2.code });
-      }
+    db.query('SELECT COUNT(*) AS cnt FROM authors', (err2, rows) => {
+      if (err2) return res.status(500).json({ ok: false, error: err2.code });
       if (DEBUG) console.log('[DEBUG] authors count:', rows[0].cnt);
       res.json({ exists: true, count: rows[0].cnt });
     });
   });
 });
 
-
-// ----- ORCID exchange -----
+// ===== ORCID exchange =====
 app.post('/api/orcid/exchange', async (req, res) => {
   try {
-    // accept either { code, wallet } or { code, state: "<nonce>:<wallet>" }
     const { code, wallet: walletBody, state } = req.body || {};
     let wallet = walletBody;
     if (!wallet && state && typeof state === 'string' && state.includes(':')) {
@@ -263,17 +225,12 @@ app.post('/api/orcid/exchange', async (req, res) => {
       created: false,
     };
 
-    if (!code || !wallet) {
-      return res.status(400).json({ error: 'missing code or wallet', debug: dbg });
-    }
+    if (!code || !wallet) return res.status(400).json({ error: 'missing code or wallet', debug: dbg });
 
     const redirectUri = process.env.ORCID_REDIRECT_URI;
     dbg.redirect_uri = redirectUri;
-    if (process.env.BACKEND_DEBUG === '1') {
-      console.log(`[DEBUG] ORCID exchange using redirect_uri="${redirectUri}"`);
-    }
+    if (process.env.BACKEND_DEBUG === '1') console.log(`[DEBUG] ORCID exchange using redirect_uri="${redirectUri}"`);
 
-    // Exchange code for token at ORCID
     const tokenResp = await fetch('https://orcid.org/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -288,47 +245,25 @@ app.post('/api/orcid/exchange', async (req, res) => {
 
     dbg.token_status = tokenResp.status;
     const token = await tokenResp.json().catch(() => ({}));
-
-    if (!tokenResp.ok) {
-      if (process.env.BACKEND_DEBUG === '1') {
-        console.log('[DEBUG] ORCID token exchange failed:', { status: tokenResp.status, body: token });
-      }
-      return res.status(400).json({ error: token?.error || 'exchange failed', debug: dbg });
-    }
+    if (!tokenResp.ok) return res.status(400).json({ error: token?.error || 'exchange failed', debug: dbg });
 
     const orcidId = token?.orcid;
     dbg.orcid_id = orcidId || null;
-    if (!orcidId) {
-      if (process.env.BACKEND_DEBUG === '1') {
-        console.log('[DEBUG] ORCID token missing orcid field:', token);
-      }
-      return res.status(500).json({ error: 'no orcid in token', debug: dbg });
-    }
+    if (!orcidId) return res.status(500).json({ error: 'no orcid in token', debug: dbg });
 
     const lowerWallet = String(wallet).toLowerCase();
-
-    // Insert if not present (no UNIQUE needed)
     dbg.db_insert_attempted = true;
+
     db.query(
       `INSERT INTO authors (wallet, orcid_id, date_registered)
        SELECT ?, ?, NOW() FROM DUAL
        WHERE NOT EXISTS (SELECT 1 FROM authors WHERE wallet = ?)`,
       [lowerWallet, orcidId, lowerWallet],
       (err, result) => {
-        if (err) {
-          if (process.env.BACKEND_DEBUG === '1') {
-            console.log('[DEBUG] DB error insert:', err);
-          }
-          return res.status(500).json({ error: 'DB error', debug: dbg });
-        }
+        if (err) return res.status(500).json({ error: 'DB error', debug: dbg });
         dbg.db_affected_rows = result?.affectedRows || 0;
         dbg.created = dbg.db_affected_rows > 0;
-
-        if (process.env.BACKEND_DEBUG === '1') {
-          console.log('[DEBUG] ORCID linked OK:', { wallet: lowerWallet, orcidId, created: dbg.created });
-        }
-
-        // Success payload
+        if (process.env.BACKEND_DEBUG === '1') console.log('[DEBUG] ORCID linked OK:', { wallet: lowerWallet, orcidId, created: dbg.created });
         return res.json({ ok: true, created: dbg.created, orcid_id: orcidId, debug: dbg });
       }
     );
@@ -338,94 +273,55 @@ app.post('/api/orcid/exchange', async (req, res) => {
   }
 });
 
-
-// ---------- Author API ----------
-
-// GET /api/author/status?wallet=0x...
+// ----- Author API -----
 app.get('/api/author/status', (req, res) => {
   const wallet = String(req.query.wallet || '').trim().toLowerCase();
   if (!wallet) return res.status(400).json({ error: 'wallet_required' });
-
   db.query('SELECT wallet, orcid_id FROM authors WHERE wallet=?', [wallet], (err, rows) => {
     if (err) return res.status(500).json({ error: 'db_error' });
     if (!rows || !rows.length) return res.json({ exists: false });
     const a = rows[0];
-    return res.json({
-      exists: true,
-      wallet: a.wallet,
-      orcidId: a.orcid_id || null
-    });
+    return res.json({ exists: true, wallet: a.wallet, orcidId: a.orcid_id || null });
   });
 });
 
-// GET /api/check-author/:wallet
 app.get('/api/check-author/:wallet', (req, res) => {
   const wallet = String(req.params.wallet || '').trim().toLowerCase();
-
-  // Never cache this – we want fresh DB reads after ORCID insert
   res.setHeader('Cache-Control', 'no-store');
-
   if (DEBUG) console.log('[DEBUG] /api/check-author', wallet);
-
-  db.query(
-    'SELECT wallet, orcid_id FROM authors WHERE wallet = ? LIMIT 1',
-    [wallet],
-    (err, rows) => {
-      if (err) {
-        if (DEBUG) console.log('[DEBUG] check-author DB error:', err.code, err.message);
-        return res.status(500).json({ error: 'db_error' });
-      }
-      if (!rows || rows.length === 0) {
-        if (DEBUG) console.log('[DEBUG] check-author not found');
-        return res.status(404).json({ exists: false });
-      }
-      const a = rows[0];
-      if (DEBUG) console.log('[DEBUG] check-author hit', { wallet: a.wallet, orcid_id: a.orcid_id });
-      return res.json({ exists: true, wallet: a.wallet, orcidId: a.orcid_id });
-    }
-  );
+  db.query('SELECT wallet, orcid_id FROM authors WHERE wallet = ? LIMIT 1', [wallet], (err, rows) => {
+    if (err) return res.status(500).json({ error: 'db_error' });
+    if (!rows || rows.length === 0) return res.status(404).json({ exists: false });
+    const a = rows[0];
+    if (DEBUG) console.log('[DEBUG] check-author hit', { wallet: a.wallet, orcid_id: a.orcid_id });
+    return res.json({ exists: true, wallet: a.wallet, orcidId: a.orcid_id });
+  });
 });
 
-
-// POST /api/author/register { wallet, orcidId, displayName? }
 app.post('/api/author/register', (req, res) => {
   const wallet = String(req.body?.wallet || '').trim().toLowerCase();
   const orcidId = String(req.body?.orcidId || '').trim() || null;
-  const displayName = req.body?.displayName || null;
-
+  const displayName = req.body?.displayName || null; // kept for compatibility
   if (!wallet || !orcidId) return res.status(400).json({ error: 'wallet_and_orcid_required' });
-
   if (DEBUG) console.log('[DEBUG] /api/author/register', { wallet, orcidId, displayName });
-
   db.query(
     `INSERT INTO authors (wallet, orcid_id)
      VALUES (?, ?)
-     ON DUPLICATE KEY UPDATE
-       orcid_id = VALUES(orcid_id)`,
+     ON DUPLICATE KEY UPDATE orcid_id = VALUES(orcid_id)`,
     [wallet, orcidId],
     (err, result) => {
-      if (err) {
-        console.error('[DEBUG] author/register DB error:', err.code, err.message);
-        return res.status(500).json({ error: 'db_error' });
-      }
-      if (DEBUG) {
-        console.log('[DEBUG] author/register upsert ok affectedRows=', result?.affectedRows);
-      }
+      if (err) return res.status(500).json({ error: 'db_error' });
+      if (DEBUG) console.log('[DEBUG] author/register upsert ok affectedRows=', result?.affectedRows);
       return res.json({ ok: true });
     }
   );
-
 });
 
-// GET /api/author/orcid/login?wallet=0x...
-// Returns the ORCID authorization URL (you can call this from the client)
 app.get('/api/author/orcid/login', (req, res) => {
   const wallet = String(req.query.wallet || '').trim().toLowerCase();
   if (!wallet) return res.status(400).json({ error: 'wallet_required' });
-
   const nonce = crypto.randomBytes(16).toString('hex');
   const state = `${nonce}:${wallet}`;
-
   const base = process.env.ORCID_BASE || 'https://orcid.org';
   const url = new URL(`${base}/oauth/authorize`);
   url.searchParams.set('client_id', process.env.ORCID_CLIENT_ID);
@@ -433,22 +329,200 @@ app.get('/api/author/orcid/login', (req, res) => {
   url.searchParams.set('scope', '/authenticate');
   url.searchParams.set('redirect_uri', process.env.ORCID_REDIRECT_URI);
   url.searchParams.set('state', state);
-
   return res.json({ url: url.toString(), state });
 });
 
-// Alias: also accept /api/author/orcid/exchange by forwarding to your existing handler path
-app.post('/api/author/orcid/exchange', (req, res, next) => {
-  req.url = '/api/orcid/exchange';
-  next();
+app.post('/api/author/orcid/exchange', (req, res, next) => { req.url = '/api/orcid/exchange'; next(); });
+
+// ===== Library of Congress via JSON‑LD (id.loc.gov) =====
+
+const SKOS_PREF     = "http://www.w3.org/2004/02/skos/core#prefLabel";
+const SKOS_NAR      = "http://www.w3.org/2004/02/skos/core#narrower";
+const SKOS_HAS_TOP  = "http://www.w3.org/2004/02/skos/core#hasTopConcept";
+const MADS_LABEL    = "http://www.loc.gov/mads/rdf/v1#authoritativeLabel";
+
+// JSON-LD keys/constants (put with your other consts)
+const RDFS_LABEL   = "http://www.w3.org/2000/01/rdf-schema#label";
+const MADS_SCHEME  = "http://www.loc.gov/mads/rdf/v1#MADSScheme";
+const MADS_COLL    = "http://www.loc.gov/mads/rdf/v1#MADSCollection";
+const MADS_HAS_TOP = "http://www.loc.gov/mads/rdf/v1#hasTopMember";
+
+// LoC uses http:// in @id; normalize lookups so http/https both work
+const normId = (s="") => String(s).replace(/^https:\/\//, "http://");
+
+function asArray(v){ return Array.isArray(v) ? v : (v ? [v] : []); }
+
+function toGraph(json){
+  // LoC often returns an array of nodes (no @graph). Normalize to array of nodes.
+  if (Array.isArray(json)) return json;
+  if (json && Array.isArray(json["@graph"])) return json["@graph"];
+  return json ? [json] : [];
+}
+
+function byId(nodes, id){
+  return nodes.find(n => n?.["@id"] === id) || null;
+}
+
+function englishLabelFrom(node){
+  // 1) prefer skos:prefLabel en
+  const prefs = asArray(node?.[SKOS_PREF]);
+  const en = prefs.find(x => (x?.["@language"] || "").toLowerCase().startsWith("en"));
+  if (en?.["@value"]) return en["@value"];
+  if (prefs[0]?.["@value"]) return prefs[0]["@value"];
+  // 2) then rdfs:label en
+  const rdfs = asArray(node?.[RDFS_LABEL]);
+  const rdfsEn = rdfs.find(x => (x?.["@language"] || "").toLowerCase().startsWith("en"));
+  if (rdfsEn?.["@value"]) return rdfsEn["@value"];
+  if (rdfs[0]?.["@value"]) return rdfs[0]["@value"];
+  // 3) then mads:authoritativeLabel
+  const mads = asArray(node?.[MADS_LABEL]);
+  if (mads[0]?.["@value"]) return mads[0]["@value"];
+  return "";
+}
+
+async function fetchJsonLD(url) {
+  const u = url.endsWith(".json") ? url : `${url}.json`;
+  const res = await fetch(u, {
+    headers: {
+      "User-Agent": "AlexandriaReview/1.0",
+      "Accept": "application/ld+json, application/json"
+    }
+  });
+  if (!res.ok) throw new Error(`Upstream ${res.status} for ${u}`);
+  return res.json();
+}
+
+
+
+
+const graph = (json) => {
+  if (Array.isArray(json)) return json.flatMap(x => Array.isArray(x["@graph"]) ? x["@graph"] : []);
+  return Array.isArray(json?.["@graph"]) ? json["@graph"] : [];
+};
+
+// Base IDs as LoC actually publishes them:
+const LCC_SCHEME_ID = "http://id.loc.gov/authorities/classification";
+const classId = (letter) => `http://id.loc.gov/authorities/classification/${letter}`;
+
+// GET /api/loc/classes → [{ code:"A", title:"General Works" }, ...]
+app.get("/api/loc/classes", async (req, res) => {
+  try {
+    const scheme = "http://id.loc.gov/authorities/classification";
+    const json = await fetchJsonLD(scheme);
+    const nodes = toGraph(json);
+
+    // Find scheme node (exact id or by type)
+    const schemeNode =
+      byId(nodes, scheme) ||
+      nodes.find(n => asArray(n?.["@type"]).includes(MADS_SCHEME));
+
+    if (!schemeNode) {
+      return res.json({ ok: true, classes: [] });
+    }
+
+    // Top concepts may be under SKOS or MADS
+    const topUris = [
+      ...asArray(schemeNode[SKOS_HAS_TOP]).map(x => x?.["@id"]).filter(Boolean),
+      ...asArray(schemeNode[MADS_HAS_TOP]).map(x => x?.["@id"]).filter(Boolean),
+    ];
+
+    // Fallback: if nothing linked, infer nodes whose id ends with /classification/[A-Z]
+    const inferred = !topUris.length
+      ? nodes.map(n => n?.["@id"])
+              .filter(id => typeof id === "string" && /\/classification\/[A-Z]$/.test(id))
+      : [];
+
+    const uris = topUris.length ? topUris : inferred;
+
+    const out = [];
+    for (const uri of uris) {
+      try {
+        const j = await fetchJsonLD(uri);
+        const g = toGraph(j);
+        const node = byId(g, uri) || g[0] || {};
+        const code = (uri.split("/").pop() || "").toUpperCase();
+        const title = englishLabelFrom(node) || code;
+        if (code) out.push({ code, title });
+      } catch {
+        // skip broken
+      }
+    }
+    out.sort((a,b) => a.code.localeCompare(b.code));
+    res.json({ ok: true, classes: out });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: String(e) });
+  }
+});
+
+// GET /api/loc/subclasses/:cls → [{ code:"QA", title:"Mathematics" }, ...]
+app.get("/api/loc/subclasses/:cls", async (req, res) => {
+  try {
+    const cls = String(req.params.cls || "").toUpperCase().replace(/[^A-Z]/g, "");
+    if (!cls || cls.length !== 1) {
+      return res.status(400).json({ ok: false, error: "class must be single letter A–Z" });
+    }
+
+    const classUri = `http://id.loc.gov/authorities/classification/${cls}`;
+    const json = await fetchJsonLD(classUri);
+    const nodes = toGraph(json);
+
+    // Collect direct narrower via SKOS, if present on the class node
+    const classNode = byId(nodes, classUri) || nodes.find(n => n?.["@id"]?.endsWith(`/classification/${cls}`));
+    let childUris = [];
+    if (classNode) {
+      childUris = asArray(classNode[SKOS_NAR]).map(x => x?.["@id"]).filter(Boolean);
+    }
+
+    // Heuristic fallback: scan all nodes and pick those ending with /classification/Q[A-Z]
+    if (!childUris.length) {
+      childUris = nodes
+        .map(n => n?.["@id"])
+        .filter(id => typeof id === "string" && new RegExp(`/classification/${cls}[A-Z]$`).test(id));
+    }
+
+    const out = [];
+    for (const uri of childUris) {
+      try {
+        const j = await fetchJsonLD(uri);
+        const g = toGraph(j);
+        const node = byId(g, uri) || g[0] || {};
+        const code = (uri.split("/").pop() || "").toUpperCase();
+        const title = englishLabelFrom(node) || code;
+        // keep only same-class prefixes (QA, QB, etc.)
+        if (code && code.startsWith(cls)) out.push({ code, title });
+      } catch {
+        // skip
+      }
+    }
+
+    out.sort((a,b) => a.code.localeCompare(b.code));
+    res.json({ ok: true, subclasses: out });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: String(e) });
+  }
+});
+
+
+// GET /api/loc/third/:sub  → placeholder (LoC deeper levels are in PDFs)
+app.get('/api/loc/third/:sub', async (req, res) => {
+  res.json({ ok: true, items: [], note: "Third-level entries not available via HTML; PDF parsing needed." });
+});
+
+app.get("/api/loc/_probe", async (req, res) => {
+  try {
+    const j = await fetchJsonLD("http://id.loc.gov/authorities/classification");
+    const nodes = toGraph(j);
+    const ids = nodes.map(n => n?.["@id"]).filter(Boolean);
+    res.json({ ok: true, nodes: nodes.length, sample: ids.slice(0,10) });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: String(e) });
+  }
 });
 
 
 // simple liveness probe
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
-// ----- start -----
+// ===== start =====
 const PORT = Number(process.env.PORT || 5000);
-const HOST = process.env.HOST || '127.0.0.1';
-
 app.listen(PORT, '127.0.0.1', () => console.log(`API on :${PORT}`));

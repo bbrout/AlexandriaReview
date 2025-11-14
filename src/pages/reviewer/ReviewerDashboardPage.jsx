@@ -231,8 +231,15 @@ export default function ReviewerDashboardPage() {
               </div>
             )}
 
-            {/* Single action for now */}
-            <div className="flex justify-center mt-6">
+            {/* Actions */}
+            <div className="flex flex-col sm:flex-row gap-3 justify-center mt-6">
+              <button
+                onClick={() => navigate("/reviewer/terms")}
+                className="py-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg"
+              >
+                Edit Reviewer Terms (Authors & Journals)
+              </button>
+
               <button
                 onClick={() => navigate("/")}
                 className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"

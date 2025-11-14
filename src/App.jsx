@@ -12,11 +12,11 @@ const AuthorOrcidCallback    = lazy(() => import("./pages/author/AuthorOrcidCall
 const AuthorDashboardPage    = lazy(() => import("./pages/author/AuthorDashboardPage.jsx"));
 
 // Reviewer
-const ReviewerLandingPage    = lazy(() => import("./pages/reviewer/ReviewerLandingPage.jsx"));
-const ReviewerRegistrationPage=lazy(() => import("./pages/reviewer/ReviewerRegistrationPage"));
-const ReviewerOrcidCallback  = lazy(() => import("./pages/reviewer/ReviewerOrcidCallback.jsx"));
-const ReviewerDashboardPage  = lazy(() => import("./pages/reviewer/ReviewerDashboardPage.jsx"));
-
+const ReviewerLandingPage     = lazy(() => import("./pages/reviewer/ReviewerLandingPage.jsx"));
+const ReviewerRegistrationPage= lazy(() => import("./pages/reviewer/ReviewerRegistrationPage"));
+const ReviewerOrcidCallback   = lazy(() => import("./pages/reviewer/ReviewerOrcidCallback.jsx"));
+const ReviewerDashboardPage   = lazy(() => import("./pages/reviewer/ReviewerDashboardPage.jsx"));
+const ReviewerTermsMaintenance= lazy(() => import("./pages/reviewer/ReviewerTermsMaintenance.jsx"));
 
 // Library
 const LibraryLandingPage     = lazy(() => import("./pages/library/LibraryLandingPage.jsx"));
@@ -31,8 +31,6 @@ const JournalDashboardPage   = lazy(() => import("./pages/library/journal/Journa
 const JournalRegistrationPage= lazy(() => import("./pages/library/journal/JournalRegistrationPage.jsx"));
 const ManageJournalsPage     = lazy(() => import("./pages/library/journal/ManageJournalsPage.jsx"));
 const SelectJournalsPage     = lazy(() => import("./pages/library/journal/SelectJournalsPage.jsx"));
-
-
 
 // import
 const JournalRegistrationHelpPage = lazy(() => import("./pages/library/journal/JournalRegistrationHelpPage.jsx"));
@@ -76,6 +74,7 @@ export default function App() {
             <Route path="/reviewer/register" element={<ReviewerRegistrationPage />} />
             <Route path="/reviewer/reviewer-orcid-callback" element={<ReviewerOrcidCallback />} />
             <Route path="/reviewer-dashboard" element={<ReviewerDashboardPage />} />
+            <Route path="/reviewer/terms" element={<ReviewerTermsMaintenance />} />
 
             {/* Library */}
             <Route path="/library/landing" element={<LibraryLandingPage />} />

@@ -227,5 +227,219 @@ export default function reviewerRouter(db) {
     }
   });
 
+  // --- GET /api/reviewer/profile/:wallet -------------------------------
+  // Look up reviewer by wallet (case-insensitive).
+  router.get("/reviewer/profile/:wallet", async (req, res) => {
+    try {
+      const walletRaw = req.params.wallet || "";
+      const wallet = normAddr(walletRaw);
+
+      if (!isEth(wallet)) {
+        return res.status(400).json({ ok: false, error: "Invalid wallet address." });
+      }
+
+      const [rows] = await db
+        .promise()
+        .query(
+          `SELECT id, nickname, wallet_address, orcid_id, registered_at, is_active
+           FROM reviewers
+           WHERE wallet_address = ?
+           LIMIT 1`,
+          [wallet]
+        );
+
+      if (!rows || !rows.length) {
+        return res.status(404).json({ ok: false, error: "Reviewer not found" });
+      }
+
+      const reviewer = rows[0];
+      return res.json({ ok: true, reviewer });
+    } catch (e) {
+      console.error("GET /reviewer/profile error", e);
+      return res.status(500).json({ ok: false, error: "Server error" });
+    }
+  });
+
+  // --- GET /api/reviewer/terms/:reviewerId -------------------------------
+  // Returns the *latest* terms row for a reviewer, or { ok: true, terms: null }
+  // if none exist yet.
+  router.get("/reviewer/terms/:reviewerId", async (req, res) => {
+    try {
+      const reviewerId = Number(req.params.reviewerId || 0);
+      if (!Number.isInteger(reviewerId) || reviewerId <= 0) {
+        return res
+          .status(400)
+          .json({ ok: false, error: "Invalid reviewerId parameter" });
+      }
+
+      const [rows] = await db
+        .promise()
+        .query(
+          `
+          SELECT *
+          FROM reviewer_terms
+          WHERE reviewer_id = ?
+          ORDER BY version DESC, id DESC
+          LIMIT 1
+          `,
+          [reviewerId]
+        );
+
+      if (!rows || !rows.length) {
+        return res.json({ ok: true, terms: null });
+      }
+
+      return res.json({ ok: true, terms: rows[0] });
+    } catch (e) {
+      console.error("GET /reviewer/terms/:reviewerId error", e);
+      return res.status(500).json({ ok: false, error: "Server error" });
+    }
+  });
+
+  // --- POST /api/reviewer/terms ------------------------------------------
+  // Inserts a new terms row for this reviewer.
+  // --- POST /api/reviewer/terms ------------------------------------------
+  router.post("/reviewer/terms", async (req, res) => {
+    try {
+      const {
+        reviewer_id,
+        // nickname, // ignored here; nickname lives in reviewers table
+        percent_to_journal,
+        turnaround_days,
+        max_revisions,
+        starting_ask_eth,
+        max_gas_price_gwei,
+        class_code,
+        division_code,
+        section_codes = [],
+      } = req.body || {};
+
+      console.log("[TERMS POST] body =", req.body);
+
+      const reviewerId = Number(reviewer_id || 0);
+      if (!Number.isInteger(reviewerId) || reviewerId <= 0) {
+        return res.status(400).json({ ok: false, error: "Invalid reviewer_id" });
+      }
+
+      // Ensure reviewer exists and has ORCID
+      const [revRows] = await db
+        .promise()
+        .query(
+          `SELECT id, nickname, orcid_id
+           FROM reviewers
+           WHERE id = ?
+           LIMIT 1`,
+          [reviewerId]
+        );
+
+      if (!revRows || !revRows.length) {
+        return res.status(404).json({ ok: false, error: "Reviewer not found" });
+      }
+      if (!revRows[0].orcid_id) {
+        return res
+          .status(400)
+          .json({ ok: false, error: "Reviewer has no ORCID ID" });
+      }
+
+      // Numeric parsing
+      const pct   = Number(percent_to_journal);
+      const tDays = Number(turnaround_days);
+      const maxRev= Number(max_revisions || 1);
+      const ask   = Number(starting_ask_eth);
+      const gas   = max_gas_price_gwei != null
+        ? Number(max_gas_price_gwei)
+        : 50;
+
+      if (
+        Number.isNaN(pct) || pct < 0 || pct > 50 ||
+        !Number.isInteger(tDays) || tDays < 1 || tDays > 90 ||
+        !Number.isInteger(maxRev) || maxRev < 1 || maxRev > 5 ||
+        Number.isNaN(ask) || ask <= 0 ||
+        Number.isNaN(gas) || gas <= 0
+      ) {
+        return res
+          .status(400)
+          .json({ ok: false, error: "Invalid numeric terms fields" });
+      }
+
+      if (!class_code || !division_code) {
+        return res
+          .status(400)
+          .json({ ok: false, error: "Missing class_code or division_code" });
+      }
+
+      // Next version number
+      const [verRows] = await db
+        .promise()
+        .query(
+          `SELECT MAX(version) AS v
+           FROM reviewer_terms
+           WHERE reviewer_id = ?`,
+          [reviewerId]
+        );
+      const nextVersion = (verRows[0]?.v || 0) + 1;
+
+      // Map up to 5 section codes to columns
+      const arr = Array.isArray(section_codes)
+        ? section_codes.slice(0, 5)
+        : [];
+      const s1 = arr[0] || null;
+      const s2 = arr[1] || null;
+      const s3 = arr[2] || null;
+      const s4 = arr[3] || null;
+      const s5 = arr[4] || null;
+
+      const [result] = await db
+        .promise()
+        .query(
+          `
+          INSERT INTO reviewer_terms
+          (
+            reviewer_id, version,
+            percent_to_journal, turnaround_days, max_revisions,
+            starting_ask_eth, class_code, division_code,
+            section_code1, section_code2, section_code3, section_code4, section_code5,
+            max_gas_price_gwei, created_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+          `,
+          [
+            reviewerId,
+            nextVersion,
+            pct,
+            tDays,
+            maxRev,
+            ask,
+            class_code,
+            division_code,
+            s1,
+            s2,
+            s3,
+            s4,
+            s5,
+            gas,
+          ]
+        );
+
+      const insertId = result.insertId;
+      const [rows] = await db
+        .promise()
+        .query(
+          `SELECT *
+           FROM reviewer_terms
+           WHERE id = ?
+           LIMIT 1`,
+          [insertId]
+        );
+
+      return res.json({ ok: true, terms: rows[0] || null });
+    } catch (e) {
+      console.error("POST /reviewer/terms error", e);
+      return res.status(500).json({ ok: false, error: "Server error" });
+    }
+  });
+
+
+
   return router;
 }

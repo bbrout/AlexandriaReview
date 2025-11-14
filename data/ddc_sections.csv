@@ -1,0 +1,912 @@
+code,name
+000,Computer science, information & general works
+001,Knowledge
+002,The book
+003,Systems
+004,Data processing & computer science
+005,Computer programming, programs & data
+006,Special computer methods
+007,Unassigned
+008,Unassigned
+009,Unassigned
+
+100,Philosophy & psychology
+101,Theory of philosophy
+102,Miscellany of philosophy
+103,Dictionaries & encyclopedias of philosophy
+104,Unassigned
+105,Serial publications of philosophy
+106,Organizations & management of philosophy
+107,Education, research, related topics of philosophy
+108,Groups of people in philosophy
+109,Historical & collected persons treatment in philosophy
+
+200,Religion
+201,Religious philosophy & theory
+202,Doctrines
+203,Public worship & other practices
+204,Religious experience, life, practice
+205,Religious ethics
+206,Leaders & organization
+207,Missions & religious education
+208,Sources
+209,Sects & reform movements
+500,Science
+501,Philosophy & theory of science
+502,Miscellany of science
+503,Dictionaries, encyclopedias & concordances of science
+504,Not assigned or no longer used
+505,Serial publications of science
+506,Organizations & management of science
+507,Education, research, related topics of science
+508,Natural history
+509,History, geographic treatment, biography (science)
+
+510,Mathematics
+511,General principles of mathematics
+512,Algebra
+513,Arithmetic
+514,Topology
+515,Analysis
+516,Geometry
+517,Not assigned or no longer used
+518,Numerical analysis
+519,Probabilities & applied mathematics
+
+520,Astronomy
+521,Celestial mechanics
+522,Techniques, apparatus, equipment & materials (astronomy)
+523,Specific celestial bodies & phenomena
+524,Not assigned or no longer used
+525,Earth (astronomical geography)
+526,Mathematical geography
+527,Celestial navigation
+528,Ephemerides
+529,Chronology
+
+530,Physics
+531,Classical mechanics (solid mechanics)
+532,Fluid mechanics (liquids)
+533,Gas mechanics
+534,Sound & related vibrations
+535,Light & optics
+536,Heat
+537,Electricity & electronics
+538,Magnetism
+539,Modern physics
+
+540,Chemistry
+541,Physical chemistry
+542,Techniques, apparatus, equipment & materials (chemistry)
+543,Analytical chemistry
+544,Not assigned or no longer used
+545,Quantitative chemical analysis
+546,Inorganic chemistry
+547,Organic chemistry
+548,Crystallography
+549,Mineralogy
+
+550,Earth sciences & geology
+551,Geology, hydrology, meteorology
+552,Petrology
+553,Economic geology
+554,Earth sciences of Europe
+555,Earth sciences of Asia
+556,Earth sciences of Africa
+557,Earth sciences of North America
+558,Earth sciences of South America
+559,Earth sciences of other areas
+
+560,Fossils & prehistoric life (Paleontology)
+561,Paleobotany
+562,Fossil invertebrates
+563,Fossil marine & seashore invertebrates
+564,Fossil mollusks & molluscoids
+565,Other fossil invertebrates (e.g., arthropods)
+566,Fossil chordates
+567,Fossil cold-blooded vertebrates
+568,Fossil birds
+569,Fossil mammals
+
+570,Life sciences; biology
+571,Physiology & related topics
+572,Biochemistry
+573,Specific physiological systems in animals
+574,Biology of microorganisms
+575,Evolution
+576,Genetics
+577,Ecology
+578,Natural history of organisms
+579,Microorganisms, fungi & algae
+
+580,Plants (Botany)
+581,Specific topics in natural history of plants
+582,Plants noted for characteristics & flowers
+583,Dicotyledons
+584,Monocotyledons
+585,Gymnosperms
+586,Seedless plants
+587,Pteridophytes (ferns & allies)
+588,Bryophytes (mosses & liverworts)
+589,Not assigned or no longer used
+
+590,Animals (Zoology)
+591,Specific topics in natural history of animals (Animal behavior, etc.)
+592,Invertebrates
+593,Marine & seashore invertebrates
+594,Mollusks
+595,Arthropods
+596,Vertebrates
+597,Cold-blooded vertebrates; fishes
+598,Birds
+599,Mammals
+
+300,Social sciences
+301,Sociology & anthropology
+302,Social interaction
+303,Social processes
+304,Factors affecting social behavior
+305,Groups of people
+306,Culture & institutions
+307,Communities
+308,No longer used — formerly Polygraphy
+309,No longer used — formerly History of sociology
+
+310,Collections of general statistics
+311,No longer used — formerly Theory & methods
+312,No longer used — formerly Population
+313,No longer used — formerly Special topics
+314,General statistics of Europe
+315,General statistics of Asia
+316,General statistics of Africa
+317,General statistics of North America
+318,General statistics of South America
+319,General statistics of Australasia, Pacific & Atlantic islands, Arctic islands, Antarctica
+
+320,Political science (Politics & government)
+321,Systems of governments & states
+322,Relation of state to organized groups & members
+323,Civil & political rights
+324,The political process
+325,International migration & colonization
+326,Slavery & emancipation
+327,International relations
+328,The legislative process
+329,No longer used — formerly Political parties
+
+330,Economics
+331,Labor economics
+332,Financial economics
+333,Economics of land & energy
+334,Cooperatives
+335,Socialism & related systems
+336,Public finance
+337,International economics
+338,Production
+339,Macroeconomics & related topics
+
+340,Law
+341,Law of nations
+342,Constitutional & administrative law
+343,Military, defense, public property, public finance, tax, commerce, industrial law
+344,Labor, social service, education, cultural law
+345,Criminal law
+346,Private law
+347,Procedure & courts
+348,Laws, regulations, cases
+349,Law of specific jurisdictions & regions
+
+350,Public administration & military science
+351,Public administration
+352,General considerations of public administration
+353,Specific fields of public administration
+354,Public administration of economy & environment
+355,Military science
+356,Foot forces & warfare
+357,Mounted forces & warfare
+358,Air & other specialized forces; engineering & related services
+359,Sea forces & warfare
+
+360,Social problems & social services; associations
+361,Social problems & services
+362,Social problems of & services to groups of people
+363,Other social problems & services
+364,Criminology
+365,Penal & related institutions
+366,Secret associations & societies
+367,General clubs
+368,Insurance
+369,Associations
+
+370,Education
+371,Schools & their activities; special education
+372,Primary (elementary) education
+373,Secondary education
+374,Adult education
+375,Curriculum
+376,No longer used — formerly Education of women
+377,No longer used — formerly Ethical education
+378,Higher (tertiary) education
+379,Public policy issues in education
+
+380,Commerce, communications & transportation
+381,Commerce (trade)
+382,International commerce (foreign trade)
+383,Postal communication
+384,Communications
+385,Railroad transportation
+386,Inland waterway & ferry transportation
+387,Water, air & space transportation
+388,Transportation
+389,Metrology & standardization
+
+390,Customs, etiquette & folklore
+391,Costume & personal appearance
+392,Customs of life cycle & domestic life
+393,Death customs
+394,General customs
+395,Etiquette (manners)
+396,No longer used — formerly Women’s position & treatment
+397,No longer used — formerly Outcast studies
+398,Folklore
+399,Customs of war & diplomacy
+
+400,Language
+401,Philosophy & theory of language
+402,Miscellany of language
+403,Dictionaries, encyclopedias & concordances of language
+404,Special topics of language
+405,Serial publications of language
+406,Organizations & management of language
+407,Education, research, related topics of language
+408,Groups of people in language study
+409,Geographic & persons treatment of language
+
+410,Linguistics
+411,Writing systems (orthography)
+412,Etymology
+413,Dictionaries (lexicography)
+414,Phonology & phonetics
+415,Grammar
+416,No longer used
+417,Dialectology & historical linguistics
+418,Applied linguistics (usage)
+419,Sign languages
+
+420,English & Old English (Anglo-Saxon)
+421,English writing system & phonology
+422,English etymology
+423,English dictionaries
+424,No longer used
+425,English grammar
+426,No longer used
+427,English language variations
+428,Standard English usage; applied linguistics
+429,Old English (Anglo-Saxon)
+
+430,Germanic languages; German
+431,German writing system & phonology
+432,German etymology
+433,German dictionaries
+434,No longer used
+435,German grammar
+436,No longer used
+437,German language variations
+438,Standard German usage; applied linguistics
+439,Other Germanic languages
+
+440,Romance languages; French
+441,French writing system & phonology
+442,French etymology
+443,French dictionaries
+444,No longer used
+445,French grammar
+446,No longer used
+447,French language variations
+448,Standard French usage; applied linguistics
+449,Occitan (Provençal) & Catalan
+
+450,Italian, Romanian & related languages
+451,Italian writing system & phonology
+452,Italian etymology
+453,Italian dictionaries
+454,No longer used
+455,Italian grammar
+456,No longer used
+457,Italian language variations
+458,Standard Italian usage; applied linguistics
+459,Romanian & related languages
+
+460,Spanish & Portuguese languages
+461,Spanish writing system & phonology
+462,Spanish etymology
+463,Spanish dictionaries
+464,No longer used
+465,Spanish grammar
+466,No longer used
+467,Spanish language variations
+468,Standard Spanish usage; applied linguistics
+469,Portuguese
+
+470,Italic languages; Latin
+471,Classical Latin writing system & phonology
+472,Classical Latin etymology
+473,Classical Latin dictionaries
+474,No longer used
+475,Classical Latin grammar
+476,No longer used
+477,Classical Latin language variations
+478,Classical Latin usage; applied linguistics
+479,Other Italic languages
+
+480,Hellenic languages; Classical Greek
+481,Classical Greek writing system & phonology
+482,Classical Greek etymology
+483,Classical Greek dictionaries
+484,No longer used
+485,Classical Greek grammar
+486,No longer used
+487,Classical Greek language variations
+488,Classical Greek usage; applied linguistics
+489,Other Hellenic languages
+
+490,Other languages
+491,East Indo-European & Celtic languages
+492,Afro-Asiatic (Semitic) languages
+493,Non-Semitic Afro-Asiatic languages (e.g., Egyptian)
+494,Uralic & other non-Indo-European languages (incl. Basque)
+495,Languages of East & Southeast Asia (e.g., Chinese, Japanese, Korean)
+496,African languages
+497,Native languages of North America
+498,Native languages of South America
+499,Austronesian & other languages
+
+200,Religion
+201,Religious mythology & social theology
+202,Doctrines
+203,Public worship & other practices
+204,Religious experience, life, practice
+205,Religious ethics
+206,Leaders and organization
+207,Missions and religious education
+208,Sources
+209,Sects and reform movements
+
+210,Philosophy and theory of religion
+211,Concepts of God
+212,Existence, knowability & attributes of God
+213,Creation
+214,Theodicy
+215,Science and religion
+216,[Unassigned]
+217,[Unassigned]
+218,Humankind
+219,[Unassigned]
+
+220,Bible
+221,Old Testament (Tanakh)
+222,Historical books of Old Testament
+223,Poetic books of Old Testament
+224,Prophetic books of Old Testament
+225,New Testament
+226,Gospels and Acts
+227,Epistles
+228,Revelation (Apocalypse)
+229,Apocrypha and pseudepigrapha
+
+230,Christianity
+231,God
+232,Jesus Christ and his family
+233,Humankind
+234,Salvation and grace
+235,Spiritual beings
+236,Eschatology
+237,[Unassigned]
+238,Creeds & catechisms
+239,Apologetics and polemics
+
+240,Christian moral and devotional theology
+241,Christian ethics
+242,Devotional literature
+243,Evangeli​stic writings for individuals
+244,[Unassigned]
+245,[Unassigned]
+246,Use of art in Christianity
+247,Church furnishings and related articles
+248,Christian experience, practice, life
+249,Christian observances in family life
+
+250,Local Christian church and religious orders
+251,Preaching (Homiletics)
+252,Texts of sermons
+253,Pastoral work (Pastoral theology)
+254,Local church administration
+255,Religious congregations and orders
+256,[Unassigned]
+257,[Unassigned]
+258,[Unassigned]
+259,Pastoral care of families & groups of people
+
+260,Christian social and ecclesiastical theology
+261,Social theology and interreligious relations
+262,Ecclesiology
+263,Days, times, places of religious observance
+264,Public worship
+265,Sacraments, other rites and acts
+266,Missions
+267,Associations for religious work
+268,Religious education
+269,Spiritual renewal
+
+270,History, geographic treatment, biography (Christianity)
+271,Religious orders in church history
+272,Persecutions in general church history
+273,Doctrinal controversies & heresies
+274,History of Christianity in Europe
+275,History of Christianity in Asia
+276,History of Christianity in Africa
+277,History of Christianity in North America
+278,History of Christianity in South America
+279,History of Christianity in other areas
+
+280,Denominations & sects of Christian church
+281,Early church and Eastern churches
+282,Roman Catholic Church
+283,Anglican churches
+284,Protestants of Continental origin
+285,Presbyterian, Reformed & Congregational
+286,Baptist, Restoration & Adventist
+287,Methodist and related churches
+288,[Unassigned]
+289,Other denominations and sects
+
+290,Other religions
+291,[Unassigned]
+292,Classical religion (Greek & Roman religion)
+293,Germanic religion
+294,Religions of Indic origin
+295,Zoroastrianism (Mazdaism, Parseesim)
+296,Judaism
+297,Islam, Babism & Bahá’í Faith
+298,(Optional number)
+299,Religions not provided for elsewhere
+
+900,History & geography
+901,Philosophy & theory of history
+902,Miscellany of history
+903,Dictionaries, encyclopedias of history
+904,Collected accounts of events
+905,Serial publications of history
+906,Organizations & management of history
+907,Education, research, related topics of history
+908,History with respect to groups of people & places
+909,World history
+
+910,Geography & travel
+911,Historical geography
+912,Atlases, maps, charts, plans
+913,Geography of & travel in the ancient world
+914,Geography of & travel in Europe
+915,Geography of & travel in Asia
+916,Geography of & travel in Africa
+917,Geography of & travel in North America
+918,Geography of & travel in South America
+919,Geography of & travel in other areas (Oceania, polar regions, etc.)
+
+920,Biography, genealogy, insignia
+921,[Unassigned]
+922,[Unassigned]
+923,[Unassigned]
+924,[Unassigned]
+925,[Unassigned]
+926,[Unassigned]
+927,[Unassigned]
+928,[Unassigned]
+929,Genealogy, names, insignia
+
+930,History of the ancient world (to ca. 499)
+931,China to 420
+932,Egypt to 640
+933,Palestine to 70
+934,India to 647
+935,Mesopotamia & Iranian Plateau to 637
+936,Europe north & west of Italy to ca. 499
+937,Italy & adjacent territories to 476
+938,Greece to 323
+939,Other parts of the ancient world
+
+940,History of Europe
+941,British Isles
+942,England & Wales
+943,Central Europe; Germany
+944,France & Monaco
+945,Italy, San Marino, Vatican City
+946,Iberian Peninsula & adjacent islands
+947,Eastern Europe; Russia
+948,Scandinavia
+949,Other parts of Europe
+
+950,History of Asia
+951,China & adjacent areas
+952,Japan
+953,Arabian Peninsula & adjacent areas
+954,India & South Asia
+955,Iran
+956,Middle East (Southwest Asia)
+957,Siberia (Asiatic Russia)
+958,Central Asia
+959,Southeast Asia
+
+960,History of Africa
+961,Tunisia & Libya
+962,Egypt & Sudan
+963,Ethiopia & Eritrea
+964,Morocco & nearby areas
+965,Algeria
+966,West Africa & offshore islands
+967,Central Africa & offshore islands
+968,Southern Africa
+969,South Indian Ocean islands (e.g., Madagascar)
+
+970,History of North America
+971,Canada
+972,Mexico, Central America, West Indies, Bermuda
+973,United States
+974,Northeastern United States
+975,Southeastern United States
+976,South central United States
+977,North central United States
+978,Western United States
+979,Great Basin & Pacific Slope region
+
+980,History of South America
+981,Brazil
+982,Argentina
+983,Chile
+984,Bolivia
+985,Peru
+986,Colombia & Ecuador
+987,Venezuela
+988,Guiana
+989,Paraguay & Uruguay
+
+990,History of other areas
+991,[Unassigned]
+992,[Unassigned]
+993,New Zealand
+994,Australia
+995,Melanesia
+996,Polynesia & Micronesia
+997,Atlantic Ocean islands
+998,Arctic & Antarctic regions
+999,Extraterrestrial worlds
+
+600,Technology
+601,Philosophy & theory (technology)
+602,Miscellany (technology)
+603,Dictionaries, encyclopedias, concordances (technology)
+604,Special topics (technology)
+605,Serial publications (technology)
+606,Organizations (technology)
+607,Education, research, related topics (technology)
+608,Patents
+609,History, geographic treatment, biography (technology)
+
+610,Medicine & health
+611,Human anatomy
+612,Human physiology
+613,Personal health & safety
+614,Incidence & prevention of disease; public health
+615,Pharmacology & therapeutics
+616,Diseases
+617,Surgery & related medical specialties
+618,Gynecology, obstetrics, pediatrics & geriatrics
+619,Experimental medicine
+
+620,Engineering & allied operations
+621,Applied physics (general engineering)
+622,Mining & related operations
+623,Military & naval engineering
+624,Civil engineering
+625,Road & railroad engineering
+626,[Unassigned]
+627,Hydraulic engineering
+628,Sanitary & municipal engineering (Environmental engineering)
+629,Other branches of engineering (e.g., automotive, aerospace)
+
+630,Agriculture
+631,Techniques, equipment, materials
+632,Plant injuries, diseases & pests
+633,Field & plantation crops
+634,Orchards, fruits & forestry
+635,Garden crops (Horticulture)
+636,Animal husbandry
+637,Processing dairy & related products
+638,Insect culture (Apiculture, sericulture)
+639,Hunting, fishing & conservation
+
+640,Home & family management
+641,Food & drink
+642,Meals & table service
+643,Housing & household equipment
+644,Household utilities (plumbing, heating, etc.)
+645,Household furnishings
+646,Sewing, clothing, personal living
+647,Management of public households
+648,Housekeeping
+649,Child rearing; home care of people
+
+650,Management & public relations
+651,Office services
+652,Processes of written communication
+653,Shorthand
+654,[Unassigned]
+655,Publishing
+656,[Unassigned]
+657,Accounting
+658,General management
+659,Advertising & public relations
+
+660,Chemical engineering & related technologies
+661,Industrial chemicals
+662,Explosives, fuels & related products
+663,Beverage technology
+664,Food technology
+665,Industrial oils, fats, waxes & gases
+666,Ceramic & allied technologies
+667,Cleaning, color, coating technologies
+668,Other organic product technologies (e.g., plastics)
+669,Metallurgy
+
+670,Manufacturing
+671,Metalworking & primary metal manufacture
+672,Iron, steel & other ferrous metals
+673,Nonferrous metals
+674,Lumber processing, wood products & cork
+675,Leather & fur processing
+676,Pulp & paper technology
+677,Textiles
+678,Elastomers & elastomer products (plastics, rubber)
+679,Other products of specific materials
+
+680,Manufacture for specific uses
+681,Precision instruments & other devices
+682,Small forge work (blacksmithing)
+683,Hardware, household appliances & metalware
+684,Furniture & home workshops
+685,Leather, fur & related products
+686,Printing & related activities
+687,Clothing & accessories
+688,Other final products & packaging
+689,[Unassigned]
+
+690,Construction of buildings
+691,Building materials
+692,Auxiliary construction practices
+693,Construction in specific materials & purposes (Masonry)
+694,Wood construction; carpentry
+695,Roof covering
+696,Utilities (plumbing, HVAC, electrical)
+697,Heating, ventilating & air-conditioning
+698,Finish work
+699,[Unassigned]
+
+000,Computer science, information & general works
+001,Knowledge
+002,The book
+003,Systems
+004,Data processing & computer science
+005,Computer programming, programs & data
+006,Special computer methods
+007,[Unassigned]
+008,[Unassigned]
+009,[Unassigned]
+
+010,Bibliography
+011,Bibliographies
+012,Bibliographies of individuals
+013,Bibliographies of works by specific classes of authors
+014,Bibliographies of anonymous & pseudonymous works
+015,Bibliographies of works from specific places
+016,Bibliographies of works on specific subjects
+017,General subject catalogs
+018,Catalogs arranged by author, date, etc.
+019,Dictionaries of bibliographies
+
+020,Library & information sciences
+021,Library relationships (Administration, policy)
+022,Administration of physical plant
+023,Personnel management
+024,[Unassigned]
+025,Library operations
+026,Libraries devoted to specific subjects
+027,General libraries
+028,Reading, use of other information media
+029,[Unassigned]
+
+030,Encyclopedias & books of facts
+031,General encyclopedic works in American English
+032,General encyclopedic works in English
+033,General encyclopedic works in other Germanic languages
+034,General encyclopedic works in French, Occitan, Catalan
+035,General encyclopedic works in Italian, Romanian & related languages
+036,General encyclopedic works in Spanish & Portuguese
+037,General encyclopedic works in Slavic languages
+038,General encyclopedic works in Scandinavian languages
+039,General encyclopedic works in other languages
+
+040,[Unassigned]
+041,[Unassigned]
+042,[Unassigned]
+043,[Unassigned]
+044,[Unassigned]
+045,[Unassigned]
+046,[Unassigned]
+047,[Unassigned]
+048,[Unassigned]
+049,[Unassigned]
+
+050,Magazines, journals & serials
+051,Serials in American English
+052,Serials in English
+053,Serials in other Germanic languages
+054,Serials in French, Occitan, Catalan
+055,Serials in Italian, Romanian & related languages
+056,Serials in Spanish & Portuguese
+057,Serials in Slavic languages
+058,Serials in Scandinavian languages
+059,Serials in other languages
+
+060,Associations, organizations & museums
+061,Organizations in North America
+062,Organizations in British Isles; in England
+063,Organizations in central Europe; in Germany
+064,Organizations in France & Monaco
+065,Organizations in Italy & adjacent islands
+066,Organizations in Iberian Peninsula & adjacent islands
+067,Organizations in eastern Europe; in Russia
+068,Organizations in other geographic areas
+069,Museums
+
+070,News media, journalism & publishing
+071,Newspapers in North America
+072,Newspapers in British Isles
+073,Newspapers in central Europe; Germany
+074,Newspapers in France & Monaco
+075,Newspapers in Italy & adjacent islands
+076,Newspapers in Iberian Peninsula & adjacent islands
+077,Newspapers in eastern Europe; in Russia
+078,Newspapers in Scandinavia
+079,Newspapers in other geographic areas
+
+080,General collections (Anthologies)
+081,Collections in American English
+082,Collections in English
+083,Collections in other Germanic languages
+084,Collections in French, Occitan, Catalan
+085,Collections in Italian, Romanian & related languages
+086,Collections in Spanish & Portuguese
+087,Collections in Slavic languages
+088,Collections in Scandinavian languages
+089,Collections in other languages
+
+090,Manuscripts & rare books
+091,Manuscripts
+092,Block books
+093,Incunabula (books printed before 1501)
+094,Printed books
+095,Books notable for bindings
+096,Books notable for illustrations
+097,Books notable for ownership or origin
+098,Prohibited works, forgeries, hoaxes
+099,Books notable for format
+
+100,Philosophy & psychology
+101,Theory of philosophy
+102,Miscellany of philosophy
+103,Dictionaries & encyclopedias of philosophy
+104,[Unassigned]
+105,Serial publications of philosophy
+106,Organizations & management of philosophy
+107,Education, research, related topics of philosophy
+108,Groups of people in philosophy
+109,History & collected biography in philosophy
+
+110,Metaphysics
+111,Ontology
+112,[Unassigned]
+113,Cosmology (philosophy of nature)
+114,Space (philosophical treatment)
+115,Time (philosophical treatment)
+116,Change
+117,Structure
+118,Force & energy (philosophical treatment)
+119,Number & quantity (philosophical treatment)
+
+120,Epistemology, causation & humankind
+121,Epistemology (theory of knowledge)
+122,Causation
+123,Determinism & indeterminism
+124,Teleology
+125,[Unassigned]
+126,The self
+127,The unconscious & the subconscious
+128,Humankind
+129,Origin & destiny of individual souls
+
+130,Parapsychology & occultism
+131,Parapsychological & occult methods for well-being, happiness, success
+132,[Unassigned]
+133,Specific topics in parapsychology & occultism
+134,[Unassigned]
+135,Dreams & mysteries
+136,[Unassigned]
+137,Divinatory graphology
+138,Physiognomy
+139,Phrenology
+
+140,Philosophical schools of thought
+141,Idealism & related systems
+142,Critical philosophy
+143,Bergsonism & intuitionism
+144,Humanism & related systems
+145,Sensationalism
+146,Naturalism & related systems
+147,Pantheism & related systems
+148,Dogmatism, eclecticism, liberalism, syncretism, traditionalism
+149,Other philosophical systems
+
+150,Psychology
+151,[Unassigned]
+152,Perception, movement, emotions & physiological drives
+153,Mental processes & intelligence
+154,Subconscious & altered states
+155,Differential & developmental psychology
+156,Comparative psychology
+157,[Unassigned]
+158,Applied psychology
+159,[Unassigned]
+
+160,Logic
+161,Induction
+162,Deduction
+163,[Unassigned]
+164,[Unassigned]
+165,Fallacies & sources of error
+166,Syllogisms
+167,Hypotheses
+168,Argument & persuasion
+169,Analogy
+
+170,Ethics (moral philosophy)
+171,Ethical systems
+172,Political ethics
+173,Ethics of family relationships
+174,Occupational ethics
+175,Ethics of recreation, leisure, public performances, communication
+176,Ethics of sex & reproduction
+177,Ethics of social relations
+178,Ethics of consumption
+179,Other ethical norms
+
+180,Ancient, medieval & Eastern philosophy
+181,Eastern philosophy
+182,Pre-Socratic Greek philosophies
+183,Sophistic, Socratic & related Greek philosophies
+184,Platonic philosophy
+185,Aristotelian philosophy
+186,Skeptic & Neoplatonic philosophies
+187,Epicurean philosophy
+188,Stoic philosophy
+189,Medieval Western philosophy
+
+190,Modern Western philosophy
+191,Philosophy of the United States & Canada
+192,Philosophy of the British Isles
+193,Philosophy of Germany & Austria
+194,Philosophy of France
+195,Philosophy of Italy
+196,Philosophy of Spain & Portugal
+197,Philosophy of Russia
+198,Philosophy of Scandinavia & Finland
+199,Philosophy in other geographic areas

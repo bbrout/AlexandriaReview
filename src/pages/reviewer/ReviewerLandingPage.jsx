@@ -1,34 +1,95 @@
 // src/pages/reviewer/ReviewerLandingPage.jsx
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiJson } from "@/lib/api";
 
+// pick the actual MetaMask provider (handles multi-provider cases)
+const getMetamaskProvider = () => {
+  const eth = window.ethereum;
+  if (!eth) return null;
+  if (eth.providers?.length) {
+    const mm = eth.providers.find((p) => p.isMetaMask);
+    return mm || eth;
+  }
+  return eth;
+};
+
 const isEth = (w) => /^0x[0-9a-fA-F]{40}$/.test(String(w || "").trim());
-const norm   = (w) => String(w || "").trim().toLowerCase();
+const norm  = (w) => String(w || "").trim().toLowerCase();
 
 export default function ReviewerLandingPage() {
   const navigate = useNavigate();
   const [walletConnected, setWalletConnected] = useState(false);
-  const [walletAddress,  setWalletAddress]  = useState("");
+  const [walletAddress,  setWalletAddress]   = useState("");
   const [msg, setMsg] = useState("");
+
+  // rehydrate from session
+  useEffect(() => {
+    const cached = norm(sessionStorage.getItem("wallet") || "");
+    if (isEth(cached)) {
+      setWalletConnected(true);
+      setWalletAddress(cached);
+    }
+  }, []);
+
+  // mobile hint
+  useEffect(() => {
+    const ua = navigator.userAgent || "";
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+    if (isMobile && !window.ethereum) {
+      setMsg("On mobile, please open this site inside the MetaMask app browser to connect your wallet.");
+    }
+  }, []);
+
+  // ✅ define disconnect at top-level (so JSX can see it)
+  const disconnectWallet = async () => {
+    try {
+      const provider = getMetamaskProvider();
+      sessionStorage.removeItem("wallet");
+      setWalletConnected(false);
+      setWalletAddress("");
+      setMsg("Wallet disconnected.");
+      await provider?.request?.({
+        method: "wallet_revokePermissions",
+        params: [{ eth_accounts: {} }],
+      });
+    } catch (e) {
+      if (window.DEBUG) console.error("Disconnect error:", e);
+    }
+  };
 
   const connectWallet = async () => {
     try {
-      if (!window.ethereum?.request) {
-        setMsg("No Ethereum provider found (e.g., MetaMask).");
+      const provider = getMetamaskProvider();
+      if (!provider?.request) {
+        setMsg("No Ethereum provider found. If you're on mobile, open this page inside the MetaMask browser.");
         return;
       }
-      const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+      const accounts = await provider.request({ method: "eth_requestAccounts" });
       const addr = norm(accounts?.[0] || "");
       if (!isEth(addr)) {
         setMsg("Please select a valid wallet/account.");
         return;
       }
+      sessionStorage.setItem("wallet", addr);
       setWalletConnected(true);
       setWalletAddress(addr);
       setMsg("");
+
+      // keep in sync if user switches accounts
+      provider.removeListener?.("accountsChanged", () => {});
+      provider.on?.("accountsChanged", (accs) => {
+        const a = norm(accs?.[0] || "");
+        if (isEth(a)) {
+          sessionStorage.setItem("wallet", a);
+          setWalletAddress(a);
+        } else {
+          disconnectWallet();
+        }
+      });
     } catch (e) {
       setMsg("Wallet connection failed.");
+      if (window.DEBUG) console.error("Wallet connection error:", e);
     }
   };
 
@@ -40,15 +101,15 @@ export default function ReviewerLandingPage() {
     try {
       const { ok, json, status } = await apiJson(`/api/check-reviewer/${walletAddress}`);
       if (ok && json?.exists && (json?.orcidId || json?.orcid_id)) {
-        // Found → go straight to dashboard
         navigate("/reviewer-dashboard", { replace: true });
       } else if (status === 404 || !json?.exists) {
         setMsg("This wallet isn’t registered yet. Please register first.");
       } else {
         setMsg("Couldn’t verify reviewer record. Try again.");
       }
-    } catch {
+    } catch (e) {
       setMsg("Network error while checking reviewer record.");
+      if (window.DEBUG) console.error("Reviewer check error:", e);
     }
   };
 
@@ -59,12 +120,17 @@ export default function ReviewerLandingPage() {
       {msg && <p className="text-red-700 mb-4">{msg}</p>}
 
       {!walletConnected ? (
-        <button
-          onClick={connectWallet}
-          className="py-2 px-4 mb-4 bg-green-600 hover:bg-green-700 text-white rounded"
-        >
-          Sign in with Wallet
-        </button>
+        <>
+          <p className="text-sm text-gray-500 mb-2">
+            Tip: On mobile, open this page in the MetaMask browser to connect your wallet.
+          </p>
+          <button
+            onClick={connectWallet}
+            className="py-2 px-4 mb-4 bg-green-600 hover:bg-green-700 text-white rounded"
+          >
+            Sign in with Wallet
+          </button>
+        </>
       ) : (
         <div className="flex flex-col items-center gap-2 mb-4">
           <p className="text-gray-700">
@@ -85,6 +151,14 @@ export default function ReviewerLandingPage() {
           className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded"
         >
           Register as a New Reviewer
+        </button>
+
+        {/* now safely references the defined function */}
+        <button
+          onClick={disconnectWallet}
+          className="py-2 px-4 bg-red-600 hover:bg-red-700 text-white rounded"
+        >
+          Disconnect Wallet
         </button>
 
         <button
