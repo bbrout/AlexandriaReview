@@ -29,27 +29,38 @@ export default function LibraryLoginPage() {
   const [dbgLoginRes, setDbgLoginRes] = useState(null);     // {status, text}
   const [dbgMeRes, setDbgMeRes] = useState(null);           // {status, body}
 
-  async function doLogin() {
-    // we run the real flow (used in normal mode)
-    setMsg('');
-    setBusy(true);
-    try {
-      await api('/api/library-auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
+async function doLogin() {
+  setMsg('');
+  setBusy(true);
+  try {
+    // 1) perform login
+    await api('/api/library-auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
 
-      // confirm the session is alive before navigating
-      await api('/api/library-auth/me');
+    // 2) probe /me to see if this account already has a library
+    const me = await api('/api/library-auth/me');
 
+    // me should look like: { account: {..., library_id}, library: {id, name,...} | null }
+    const hasLibrary =
+      me?.library?.id != null || (me?.account && me.account.library_id != null);
+
+    if (hasLibrary) {
+      // already linked to a library → straight to dashboard
       nav('/library-dashboard', { replace: true });
-    } catch (e) {
-      setMsg(e?.message || 'Login failed');
-    } finally {
-      setBusy(false);
+    } else {
+      // verified account but no library yet → onboarding
+      // ⚠️ if your route is named differently, point this to that path
+      nav('/library/onboarding', { replace: true });
     }
+  } catch (e) {
+    setMsg(e?.message || 'Login failed');
+  } finally {
+    setBusy(false);
   }
+}
 
   async function advanceDebug() {
     try {
@@ -106,11 +117,24 @@ export default function LibraryLoginPage() {
         } finally {
           setBusy(false);
         }
+
         setDbgMeRes({ status, body });
-        if (status === 200) {
-          setStep(4);
+
+        if (status === 200 && body && typeof body === 'object') {
+          const hasLibrary =
+            body?.library?.id != null ||
+            (body?.account && body.account.library_id != null);
+      
+          if (hasLibrary) {
+            // account+library wired correctly → confirm by jumping to dashboard
+            nav('/library-dashboard', { replace: true });
+          } else {
+            // freshly verified account, no library yet → go to onboarding
+            nav('/library/onboarding', { replace: true });
+          }
         } else {
-          // stop here; show details so you can inspect
+          // stay on this step, show the /me response for debugging
+          // (UI below will show dbgMeRes.status and dbgMeRes.body)
         }
         return;
       }

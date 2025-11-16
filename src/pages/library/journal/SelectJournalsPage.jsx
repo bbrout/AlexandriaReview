@@ -104,27 +104,25 @@ export default function SelectJournalsPage() {
               Choose one journal to edit its terms.
             </p>
 
-            <div className="divide-y">
+            {/* Journal list with radio select */}
+            <div className="space-y-3 mt-2">
               {journals.map((j) => (
                 <label
                   key={j.id}
-                  className="flex items-start gap-3 py-2 cursor-pointer hover:bg-gray-50 rounded-md px-2 -mx-2"
+                  className="flex items-center justify-between p-3 border rounded-lg bg-gray-50 hover:bg-gray-100 cursor-pointer"
                 >
-                  <input
-                    type="radio"
-                    name="journal"
-                    className="mt-1"
-                    checked={selectedId === j.id}
-                    onChange={() => setSelectedId(j.id)}
-                  />
-                  <div className="flex flex-col">
-                    <span className="font-medium">{j.name}</span>
-                    <span className="text-xs text-gray-500">
-                      slug: <code>{j.slug}</code> · wallet:{" "}
-                      <code>{j.wallet_address || "—"}</code>
-                    </span>
-                    <span className="text-xs text-gray-500">
-                      status: {j.status}
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="radio"
+                      name="journal"
+                      value={j.id}
+                      checked={selectedId === j.id}
+                      onChange={() => setSelectedId(j.id)}
+                      className="h-4 w-4"
+                    />
+                    <span className="text-sm">
+                      <span className="font-medium">{j.name}</span>
+                      <span className="text-gray-500"> : {j.slug}</span>
                     </span>
                   </div>
                 </label>
