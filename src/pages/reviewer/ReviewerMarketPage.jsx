@@ -339,7 +339,7 @@ export default function ReviewerMarketPage() {
           <h1 className="text-2xl font-semibold">Reviewer Market</h1>
           <button
             className="text-sm underline"
-            onClick={() => nav("/reviewer/dashboard")}
+            onClick={() => nav("/reviewer-dashboard")}
           >
             Back to Reviewer Dashboard
           </button>
