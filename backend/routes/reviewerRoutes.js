@@ -24,6 +24,27 @@ export default function reviewerRouter(db) {
 
   const router = express.Router();
 
+  // simple promise wrapper around db.query
+  const q = (sql, params = []) =>
+    new Promise((resolve, reject) =>
+      db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
+    );
+
+  // Require a logged-in reviewer; we expect reviewerId in the session
+  function requireReviewer(req, res, next) {
+    const rid =
+      req.session?.reviewerId ??
+      req.session?.reviewer_id ??
+      null;
+
+    if (!rid) {
+      return res.status(401).json({ error: "unauthorized" });
+    }
+
+    req.reviewerId = rid;
+    next();
+  }
+
   // --- GET /api/check-reviewer/:wallet --------------------------------------
   router.get("/check-reviewer/:wallet", async (req, res) => {
     try {
@@ -108,7 +129,6 @@ export default function reviewerRouter(db) {
   });
 
   // --- (Optional legacy) GET /api/reviewer/orcid/callback -------------------
-  // You’re using the frontend callback, so this is kept as a gentle stub.
   router.get("/reviewer/orcid/callback", async (_req, res) => {
     return res
       .status(410)
@@ -116,126 +136,164 @@ export default function reviewerRouter(db) {
   });
 
   // --- POST /api/reviewer/orcid/exchange ------------------------------------
-  // Frontend posts { code, state } here. We validate state, exchange the code,
-  // extract ORCID iD, then upsert the reviewer.
-  router.post("/reviewer/orcid/exchange", async (req, res) => {
+// --- POST /api/reviewer/orcid/exchange ------------------------------------
+// Frontend posts { code, state } here. We validate state, exchange the code,
+// extract ORCID iD, then upsert the reviewer and attach reviewerId to session.
+router.post("/reviewer/orcid/exchange", async (req, res) => {
+  try {
+    const { code, state } = req.body || {};
+    if (!code || !state) {
+      return res
+        .status(400)
+        .json({ ok: false, error: "missing_code_or_state" });
+    }
+
+    if (!req.session?.orcidState || state !== req.session.orcidState) {
+      return res.status(400).json({ ok: false, error: "invalid_state" });
+    }
+
+    const flow = req.session.orcidFlow || {};
+    const wallet = normAddr(flow.wallet || "");
+    const nickname = flow.nickname || null;
+
+    if (!isEth(wallet)) {
+      return res
+        .status(400)
+        .json({ ok: false, error: "invalid_wallet_in_session" });
+    }
+    if (!ORCID_CLIENT_ID || !ORCID_CLIENT_SECRET) {
+      return res
+        .status(500)
+        .json({ ok: false, error: "orcid_server_not_configured" });
+    }
+
+    // Exchange the code with ORCID
+    const form = new URLSearchParams({
+      client_id: ORCID_CLIENT_ID,
+      client_secret: ORCID_CLIENT_SECRET,
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REVIEWER_REDIRECT, // MUST match the authorize() redirect
+    });
+
+    const tokenResp = await fetch(ORCID_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form,
+    });
+
+    let data = null;
     try {
-      const { code, state } = req.body || {};
-      if (!code || !state) {
-        return res.status(400).json({ ok: false, error: "missing_code_or_state" });
-      }
-
-      if (!req.session?.orcidState || state !== req.session.orcidState) {
-        return res.status(400).json({ ok: false, error: "invalid_state" });
-      }
-
-      const flow = req.session.orcidFlow || {};
-      const wallet = normAddr(flow.wallet || "");
-      const nickname = flow.nickname || null;
-
-      if (!isEth(wallet)) {
-        return res.status(400).json({ ok: false, error: "invalid_wallet_in_session" });
-      }
-      if (!ORCID_CLIENT_ID || !ORCID_CLIENT_SECRET) {
-        return res.status(500).json({ ok: false, error: "orcid_server_not_configured" });
-      }
-
-      // Exchange the code with ORCID
-      const form = new URLSearchParams({
-        client_id: ORCID_CLIENT_ID,
-        client_secret: ORCID_CLIENT_SECRET,
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: REVIEWER_REDIRECT, // MUST match the authorize() redirect
+      data = await tokenResp.json();
+    } catch {
+      // non-JSON: capture brief preview
+      const txt = await tokenResp.text();
+      return res.status(502).json({
+        ok: false,
+        error: "token_exchange_non_json",
+        preview: txt.slice(0, 200),
       });
+    }
 
-      const tokenResp = await fetch(ORCID_TOKEN_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: form,
-      });
+    if (!tokenResp.ok) {
+      return res
+        .status(502)
+        .json({ ok: false, error: "token_exchange_failed", detail: data });
+    }
 
-      let data = null;
+    // Extract ORCID iD
+    let orcidId = data.orcid || null;
+    if (!orcidId && data.id_token) {
       try {
-        data = await tokenResp.json();
+        const [, payloadB64] = String(data.id_token).split(".");
+        const json = JSON.parse(
+          Buffer.from(
+            payloadB64.replace(/-/g, "+").replace(/_/g, "/"),
+            "base64"
+          ).toString("utf8")
+        );
+        orcidId = json.sub || null;
       } catch {
-        // non-JSON: capture brief preview
-        const txt = await tokenResp.text();
-        return res.status(502).json({
-          ok: false,
-          error: "token_exchange_non_json",
-          preview: txt.slice(0, 200),
+        // ignore
+      }
+    }
+    if (!orcidId) {
+      return res
+        .status(500)
+        .json({ ok: false, error: "could_not_extract_orcid", raw: data });
+    }
+
+    // Upsert reviewer (MySQL)
+    const [result] = await db
+      .promise()
+      .query(
+        `INSERT INTO reviewers (wallet_address, orcid_id, nickname, registered_at, is_active)
+         VALUES (?, ?, ?, NOW(), 1)
+         ON DUPLICATE KEY UPDATE
+           orcid_id = VALUES(orcid_id),
+           nickname  = COALESCE(VALUES(nickname), nickname),
+           is_active = 1`,
+        [wallet, orcidId, nickname]
+      );
+
+    // Look up the numeric reviewer ID we just inserted/updated
+    const [rows2] = await db
+      .promise()
+      .query(
+        `SELECT id, wallet_address, orcid_id, nickname
+         FROM reviewers
+         WHERE wallet_address = ?
+         LIMIT 1`,
+        [wallet]
+      );
+
+    const reviewerId = rows2?.[0]?.id || null;
+
+    // Attach reviewerId to the session so market routes can use it
+    if (reviewerId) {
+      req.session ??= {};
+      req.session.reviewerId = reviewerId;
+
+      if (process.env.DEBUG_API === "1") {
+        console.log("[REVIEWER SESSION SET]", {
+          sessionID: req.sessionID,
+          reviewerId,
+          wallet,
         });
       }
-
-      if (!tokenResp.ok) {
-        return res
-          .status(502)
-          .json({ ok: false, error: "token_exchange_failed", detail: data });
-      }
-
-      // Extract ORCID iD
-      let orcidId = data.orcid || null;
-      if (!orcidId && data.id_token) {
-        try {
-          const [, payloadB64] = String(data.id_token).split(".");
-          const json = JSON.parse(
-            Buffer.from(
-              payloadB64.replace(/-/g, "+").replace(/_/g, "/"),
-              "base64"
-            ).toString("utf8")
-          );
-          orcidId = json.sub || null;
-        } catch {
-          // ignore
-        }
-      }
-      if (!orcidId) {
-        return res
-          .status(500)
-          .json({ ok: false, error: "could_not_extract_orcid", raw: data });
-      }
-
-      // Upsert reviewer (MySQL)
-      // REQUIREMENT: reviewers.wallet_address must be UNIQUE for this to work as a proper upsert.
-      const [result] = await db
-        .promise()
-        .query(
-          `INSERT INTO reviewers (wallet_address, orcid_id, nickname, registered_at, is_active)
-           VALUES (?, ?, ?, NOW(), 1)
-           ON DUPLICATE KEY UPDATE
-             orcid_id = VALUES(orcid_id),
-             nickname  = COALESCE(VALUES(nickname), nickname),
-             is_active = 1`,
-          [wallet, orcidId, nickname]
-        );
-
-      // Clean one-time state
-      req.session.orcidState = null;
-      req.session.orcidFlow = null;
-
-      return res.json({
-        ok: true,
-        wallet,
-        orcidId,
-        nickname,
-        db_affected_rows: result?.affectedRows ?? 0,
-      });
-    } catch (e) {
-      console.error("orcid/exchange error", e);
-      return res.status(500).json({ ok: false, error: "server_error" });
     }
-  });
+
+    // Clean one-time state
+    req.session.orcidState = null;
+    req.session.orcidFlow = null;
+
+    return res.json({
+      ok: true,
+      wallet,
+      orcidId,
+      nickname,
+      reviewerId,
+      db_affected_rows: result?.affectedRows ?? 0,
+    });
+  } catch (e) {
+    console.error("orcid/exchange error", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
 
   // --- GET /api/reviewer/profile/:wallet -------------------------------
-  // Look up reviewer by wallet (case-insensitive).
+  // --- GET /api/reviewer/profile/:wallet -------------------------------
+  // Look up reviewer by wallet (case-insensitive) and stash reviewerId in session
   router.get("/reviewer/profile/:wallet", async (req, res) => {
     try {
       const walletRaw = req.params.wallet || "";
       const wallet = normAddr(walletRaw);
 
       if (!isEth(wallet)) {
-        return res.status(400).json({ ok: false, error: "Invalid wallet address." });
+        return res
+          .status(400)
+          .json({ ok: false, error: "Invalid wallet address." });
       }
 
       const [rows] = await db
@@ -249,20 +307,35 @@ export default function reviewerRouter(db) {
         );
 
       if (!rows || !rows.length) {
-        return res.status(404).json({ ok: false, error: "Reviewer not found" });
+        return res
+          .status(404)
+          .json({ ok: false, error: "Reviewer not found" });
       }
 
       const reviewer = rows[0];
+
+      // Try to stash reviewerId in the session for requireReviewer()
+      try {
+        if (req.session) {
+          req.session.reviewerId = reviewer.id;
+        }
+      } catch (sessErr) {
+        console.warn(
+          "GET /reviewer/profile: could not persist reviewerId in session",
+          sessErr
+        );
+      }
+
       return res.json({ ok: true, reviewer });
     } catch (e) {
       console.error("GET /reviewer/profile error", e);
-      return res.status(500).json({ ok: false, error: "Server error" });
+      return res
+        .status(500)
+        .json({ ok: false, error: "Server error" });
     }
   });
 
   // --- GET /api/reviewer/terms/:reviewerId -------------------------------
-  // Returns the *latest* terms row for a reviewer, or { ok: true, terms: null }
-  // if none exist yet.
   router.get("/reviewer/terms/:reviewerId", async (req, res) => {
     try {
       const reviewerId = Number(req.params.reviewerId || 0);
@@ -297,13 +370,10 @@ export default function reviewerRouter(db) {
   });
 
   // --- POST /api/reviewer/terms ------------------------------------------
-  // Inserts a new terms row for this reviewer.
-  // --- POST /api/reviewer/terms ------------------------------------------
   router.post("/reviewer/terms", async (req, res) => {
     try {
       const {
         reviewer_id,
-        // nickname, // ignored here; nickname lives in reviewers table
         percent_to_journal,
         turnaround_days,
         max_revisions,
@@ -342,13 +412,11 @@ export default function reviewerRouter(db) {
       }
 
       // Numeric parsing
-      const pct   = Number(percent_to_journal);
-      const tDays = Number(turnaround_days);
-      const maxRev= Number(max_revisions || 1);
-      const ask   = Number(starting_ask_eth);
-      const gas   = max_gas_price_gwei != null
-        ? Number(max_gas_price_gwei)
-        : 50;
+      const pct    = Number(percent_to_journal);
+      const tDays  = Number(turnaround_days);
+      const maxRev = Number(max_revisions || 1);
+      const ask    = Number(starting_ask_eth);
+      const gas    = max_gas_price_gwei != null ? Number(max_gas_price_gwei) : 50;
 
       if (
         Number.isNaN(pct) || pct < 0 || pct > 50 ||
@@ -439,7 +507,127 @@ export default function reviewerRouter(db) {
     }
   });
 
+  // --- GET /api/reviewer/market/bid -----------------------------------------
+  router.get("/reviewer/market/bid", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      if (!reviewerId) {
+        return res.status(401).json({ error: "unauthorized" });
+      }
 
+      const rows = await q(
+        `SELECT reviewer_id, percent_to_journal, max_gas_price_gwei,
+                class_code, division_code,
+                section_code1, section_code2, section_code3, section_code4, section_code5,
+                created_at
+           FROM reviewer_market_bids
+          WHERE reviewer_id = ?
+          LIMIT 1`,
+        [reviewerId]
+      );
+
+      if (!rows.length) {
+        return res.json({ ok: true, inMarket: false, bid: null });
+      }
+
+      const b = rows[0];
+      return res.json({
+        ok: true,
+        inMarket: true,
+        bid: {
+          reviewer_id: b.reviewer_id,
+          percent_to_journal: b.percent_to_journal,
+          max_gas_price_gwei: b.max_gas_price_gwei,
+          class_code: b.class_code,
+          division_code: b.division_code,
+          section_code1: b.section_code1,
+          section_code2: b.section_code2,
+          section_code3: b.section_code3,
+          section_code4: b.section_code4,
+          section_code5: b.section_code5,
+          created_at: b.created_at,
+        },
+      });
+    } catch (e) {
+      console.error("GET /reviewer/market/bid error:", e);
+      return res.status(500).json({ error: "server_error" });
+    }
+  });
+
+  // --- POST /api/reviewer/market/bid ----------------------------------------
+  // Uses the latest reviewer_terms row for this reviewer and republishes it
+  // into reviewer_market_bids.
+  router.post("/reviewer/market/bid", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      if (!reviewerId) {
+        return res.status(401).json({ error: "unauthorized" });
+      }
+
+      // get the latest terms for this reviewer
+      const termsRows = await q(
+        `SELECT
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM reviewer_terms
+         WHERE reviewer_id = ?
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+        [reviewerId]
+      );
+
+      if (!termsRows.length) {
+        return res.status(400).json({ error: "no_terms_found" });
+      }
+
+      const t = termsRows[0];
+
+      // ensure only one active bid per reviewer:
+      await q("DELETE FROM reviewer_market_bids WHERE reviewer_id = ?", [
+        reviewerId,
+      ]);
+
+      await q(
+        `INSERT INTO reviewer_market_bids
+           (reviewer_id,
+            percent_to_journal,
+            max_gas_price_gwei,
+            class_code,
+            division_code,
+            section_code1,
+            section_code2,
+            section_code3,
+            section_code4,
+            section_code5,
+            created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          reviewerId,
+          t.percent_to_journal,
+          t.max_gas_price_gwei,
+          t.class_code,
+          t.division_code,
+          t.section_code1,
+          t.section_code2,
+          t.section_code3,
+          t.section_code4,
+          t.section_code5,
+        ]
+      );
+
+      return res.json({ ok: true });
+    } catch (e) {
+      console.error("POST /reviewer/market/bid error:", e);
+      return res.status(500).json({ error: "server_error" });
+    }
+  });
 
   return router;
 }

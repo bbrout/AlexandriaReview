@@ -17,6 +17,7 @@ const ReviewerRegistrationPage= lazy(() => import("./pages/reviewer/ReviewerRegi
 const ReviewerOrcidCallback   = lazy(() => import("./pages/reviewer/ReviewerOrcidCallback.jsx"));
 const ReviewerDashboardPage   = lazy(() => import("./pages/reviewer/ReviewerDashboardPage.jsx"));
 const ReviewerTermsMaintenance= lazy(() => import("./pages/reviewer/ReviewerTermsMaintenance.jsx"));
+const ReviewerMarketPage      = lazy(() => import("./pages/reviewer/ReviewerMarketPage.jsx"));
 
 // Library
 const LibraryLandingPage     = lazy(() => import("./pages/library/LibraryLandingPage.jsx"));
@@ -77,6 +78,7 @@ export default function App() {
             <Route path="/reviewer/reviewer-orcid-callback" element={<ReviewerOrcidCallback />} />
             <Route path="/reviewer-dashboard" element={<ReviewerDashboardPage />} />
             <Route path="/reviewer/terms" element={<ReviewerTermsMaintenance />} />
+            <Route path="/reviewer/market" element={<ReviewerMarketPage />} />
 
             {/* Library */}
             <Route path="/library/landing" element={<LibraryLandingPage />} />

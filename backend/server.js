@@ -43,35 +43,60 @@ const log = (...args) => { if (DEBUG) console.log('[DEBUG]', ...args); };
 // ===== app & CORS =====
 const app = express();
 app.set('trust proxy', 1);
-app.use((req, res, next) => { res.setHeader('Vary', 'Origin'); next(); });
 
-// allow *.alexandriareview.org over https and local dev
-const allowHost = (host) => host === 'alexandriareview.org' || host.endsWith('.alexandriareview.org');
+// --- CORS setup (single definition) ---
+const allowedOrigins = [
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'https://www.alexandriareview.org',
+];
+
 const corsOptions = {
   origin(origin, cb) {
-    if (!origin) return cb(null, true); // curl/healthchecks
-    try {
-      const { hostname, protocol } = new URL(origin);
-      const okProto = protocol === 'https:'; // production is https
-      const okHost  = allowHost(hostname);
-      const allowed = okProto && okHost;
-      if (allowed) return cb(null, true);
-      console.warn('[CORS] blocked origin:', origin);
-      return cb(new Error(`CORS blocked: ${origin}`));
-    } catch {
-      console.warn('[CORS] bad origin header:', origin);
-      return cb(new Error('CORS blocked: bad origin'));
+    // allow server-to-server / curl with no Origin header
+    if (!origin) return cb(null, true);
+
+    if (allowedOrigins.includes(origin)) {
+      return cb(null, true);
     }
+
+    console.warn('[CORS] blocked Origin:', origin);
+    return cb(new Error('Not allowed by CORS'));
   },
   credentials: true,
-  methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
-  allowedHeaders: ['Content-Type','Authorization','X-Requested-With','Accept'],
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
 };
 
-// preflight first, then main cors
-const preflight = cors(corsOptions);
-app.use((req, res, next) => { if (req.method === 'OPTIONS') return preflight(req, res, () => res.sendStatus(204)); next(); });
-app.use(cors(corsOptions));
+const corsMiddleware = cors(corsOptions);
+
+// Apply CORS to **all** routes, all methods
+app.use((req, res, next) => {
+  res.setHeader('Vary', 'Origin');
+  corsMiddleware(req, res, next);
+});
+
+// debug request log
+app.use((req, _res, next) => {
+  if (process.env.DEBUG_API === '1') {
+    if (req.method === 'OPTIONS') {
+      console.log(
+        '[PREFLIGHT]',
+        req.url,
+        'Origin=',
+        req.headers.origin,
+        'ACR-Method=',
+        req.headers['access-control-request-method'],
+        'ACR-Headers=',
+        req.headers['access-control-request-headers']
+      );
+    } else {
+      console.log('[REQ]', req.method, req.url, 'Origin=', req.headers.origin || '');
+    }
+  }
+  next();
+});
+
 
 // debug request log
 app.use((req, _res, next) => {
@@ -157,12 +182,16 @@ app.get('/api/debug/session', (req, res) => {
     hasSession: !!req.session,
     accountId: req.session?.accountId ?? null,
     libraryId: req.session?.libraryId ?? null,
+    reviewerId: req.session?.reviewerId ?? null,   // <--- add this
     origin: req.get('Origin') || null,
     cookiePresent: !!req.headers.cookie,
   };
-  if (process.env.DEBUG_API === '1') console.log('[DEBUG:/api/debug/session]', info);
+  if (process.env.DEBUG_API === '1') {
+    console.log('[DEBUG:/api/debug/session]', info);
+  }
   res.json(info);
 });
+
 
 // ===== routers (mount after db & sessions) =====
 app.use('/api/journals', journalsRouter(db));

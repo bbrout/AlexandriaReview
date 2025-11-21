@@ -51,10 +51,6 @@ export default function LibraryOnboardingPage() {
 
   return (
     <div className="min-h-screen flex flex-col items-center bg-sky-50 p-8">
-      <header className="mb-8">
-        <img src="/AlexandriaReviewLogo.jpg" alt="Alexandria Review" style={{ height: 64 }} />
-      </header>
-
       <div className="w-full max-w-xl bg-white rounded-lg shadow p-6">
         <h1 className="text-2xl font-semibold mb-2">Register Your Library</h1>
         <p className="text-sm text-gray-600 mb-6">
