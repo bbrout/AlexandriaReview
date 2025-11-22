@@ -24,6 +24,14 @@ export default function reviewerRouter(db) {
 
   const router = express.Router();
 
+  function requireReviewerSession(req, res, next) {
+    const reviewerId = req.session?.reviewerId;
+    if (!reviewerId) {
+      return res.status(401).json({ ok: false, error: "unauthorized" });
+    }
+    next();
+  }
+
   // simple promise wrapper around db.query
   const q = (sql, params = []) =>
     new Promise((resolve, reject) =>
@@ -627,6 +635,76 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
       console.error("POST /reviewer/market/bid error:", e);
       return res.status(500).json({ error: "server_error" });
     }
+  });
+
+// --- PUT /api/reviewer/market/bid -----------------------------------------
+// Directly update the current reviewer_market_bids row (e.g. percent_to_journal)
+router.put("/reviewer/market/bid", requireReviewer, async (req, res) => {
+  try {
+    const reviewerId = req.reviewerId;
+    if (!reviewerId) {
+      return res.status(401).json({ ok: false, error: "unauthorized" });
+    }
+
+    let { percent_to_journal } = req.body || {};
+    const pct = Number(percent_to_journal);
+
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      return res
+        .status(400)
+        .json({ ok: false, error: "invalid_percent_to_journal" });
+    }
+
+    const result = await q(
+      "UPDATE reviewer_market_bids SET percent_to_journal = ? WHERE reviewer_id = ?",
+      [pct, reviewerId]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({
+        ok: false,
+        error: "no_market_bid_for_reviewer",
+      });
+    }
+
+    return res.json({
+      ok: true,
+      percent_to_journal: pct,
+    });
+  } catch (e) {
+    console.error("PUT /reviewer/market/bid error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+
+
+
+ // NEW: withdraw reviewer from market
+  router.delete("/reviewer/market/bid", requireReviewerSession, (req, res) => {
+    const reviewerId = req.session.reviewerId;
+    db.query(
+      "DELETE FROM reviewer_market_bids WHERE reviewer_id = ?",
+      [reviewerId],
+      (err, result) => {
+        if (err) {
+          console.error("Error deleting reviewer market bid:", err);
+          return res
+            .status(500)
+            .json({ ok: false, error: "db_error_deleting_market_bid" });
+        }
+        if (!result.affectedRows) {
+          return res.status(404).json({
+            ok: false,
+            message: "No active reviewer market bid found to delete",
+          });
+        }
+        return res.json({
+          ok: true,
+          message: "You have been withdrawn from the reviewer market.",
+        });
+      }
+    );
   });
 
   return router;

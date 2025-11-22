@@ -20,9 +20,104 @@ export default function ReviewerMarketPage() {
   const [statusMsg, setStatusMsg] = useState("");
   const [inMarket, setInMarket] = useState(false);
   const [currentBid, setCurrentBid] = useState(null);
+  const [withdrawLoading, setWithdrawLoading] = useState(false);
+  const [marketError, setMarketError] = useState("");
+
+  const [editingBid, setEditingBid] = useState(false);
+  const [editPercent, setEditPercent] = useState("");
+  const [editError, setEditError] = useState("");
 
   // Latest reviewer_terms row (to show percent_to_journal)
   const [terms, setTerms] = useState(null);
+
+  const handleWithdrawFromMarket = async () => {
+    try {
+      setWithdrawLoading(true);
+      setMarketError("");
+      setStatusMsg("");
+
+      const res = await apiJson("/api/reviewer/market/bid", {
+        method: "DELETE",
+      });
+
+      if (!res.ok) {
+        throw new Error(res.message || res.error || "Failed to withdraw");
+      }
+
+      // Update UI: reviewer is no longer in the market
+      setInMarket(false);
+      setCurrentBid(null);
+      setStatusMsg(
+        res.message || "You have been withdrawn from the reviewer market."
+      );
+    } catch (err) {
+      console.error("Withdraw failed:", err);
+      setMarketError(err.message || "Could not withdraw from market.");
+    } finally {
+      setWithdrawLoading(false);
+    }
+  };
+
+  function startEditBid() {
+    if (!inMarket || !currentBid) return;
+    const pct =
+      currentBid.percent_to_journal != null
+        ? String(currentBid.percent_to_journal)
+        : "";
+    setEditPercent(pct);
+    setEditError("");
+    setStatusMsg("");
+    setEditingBid(true); 
+  }
+
+  function cancelEditBid() {
+    setEditingBid(false);
+    setEditError("");
+  }
+
+  async function handleSaveBid() {
+    setEditError("");
+    setStatusMsg("");
+
+    const pct = Number(editPercent);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      setEditError("Please enter a valid percent between 0 and 100.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await apiJson("/api/reviewer/market/bid", {
+        method: "PUT",
+        credentials: "include",
+        body: { percent_to_journal: pct },
+      });
+
+      const resJson = res?.json || {};
+      if (res.ok && resJson.ok) {
+        // Update local bid
+        setCurrentBid((prev) =>
+          prev ? { ...prev, percent_to_journal: pct } : prev
+        );
+        setStatusMsg(
+          `Your journal market bid has been updated to ${pct}% to journals.`
+        );
+        setEditingBid(false);
+      } else {
+        setEditError(
+          resJson.error === "no_market_bid_for_reviewer"
+            ? "No active market bid found to update. Try entering the market again."
+            : "Failed to update market bid."
+        );
+      }
+    } catch (err) {
+      console.error("updateMarketBid error", err);
+      setEditError("Network error while updating market bid.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
 
   // -------------------------------------------------------
   // 1. Guard: wallet + reviewer record + ORCID + terms
@@ -353,7 +448,7 @@ export default function ReviewerMarketPage() {
 
         {terms && (
           <div className="mt-2 text-sm text-gray-700">
-            <strong>Current reviewer terms:</strong>{" "}
+            <strong>Initial reviewer terms:</strong>{" "}
             {terms.percent_to_journal != null
               ? `${String(terms.percent_to_journal)}% to journal`
               : "no percent_to_journal set yet"}
@@ -376,6 +471,12 @@ export default function ReviewerMarketPage() {
             {statusMsg === "unauthorized"
               ? "Your reviewer session is not authorized for the market. Try reloading the Reviewer Dashboard first."
               : statusMsg}
+          </div>
+        )}
+       
+        {marketError && (
+          <div className="text-sm mt-2 text-red-700">
+            {marketError}
           </div>
         )}
 
@@ -410,8 +511,14 @@ export default function ReviewerMarketPage() {
           <div className="flex flex-wrap gap-3 mt-3">
             <button
               className="px-4 py-2 rounded bg-blue-600 text-white disabled:opacity-50"
-              onClick={handleEnterMarket}
-              disabled={loading}
+              onClick={() => {
+                if (inMarket) {
+                 startEditBid();
+              } else {
+                 handleEnterMarket();
+              }
+            }}
+            disabled={loading}
             >
               {loading
                 ? "Working…"
@@ -422,12 +529,67 @@ export default function ReviewerMarketPage() {
 
             <button
               type="button"
+              onClick={handleWithdrawFromMarket}
+              disabled={!inMarket || withdrawLoading}
+              className="px-4 py-2 rounded bg-red-600 text-white text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {withdrawLoading ? "Withdrawing…" : "Take me out of the market"}
+            </button>
+
+            <button
+              type="button"
               disabled
               className="px-4 py-2 rounded border text-sm opacity-60 cursor-not-allowed"
             >
               View journal market (coming soon)
             </button>
           </div>
+
+          {editingBid && (
+            <div className="mt-4 border rounded-lg p-4 bg-gray-50 space-y-3">
+              <h3 className="text-sm font-semibold">Update your journal market bid</h3>
+              <p className="text-xs text-gray-600">
+                Adjust the percentage of the author’s fee that you are willing to share
+                with journals.
+              </p>
+              <div className="flex items-center gap-2">
+                <label className="text-sm">
+                  Percent to journal:
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    className="ml-2 border rounded px-2 py-1 text-sm w-24"
+                    value={editPercent}
+                    onChange={(e) => setEditPercent(e.target.value)}
+                  />
+                  <span className="ml-1 text-sm">%</span>
+                </label>
+              </div>
+              {editError && (
+                <div className="text-xs text-red-700">{editError}</div>
+              )}
+              <div className="flex gap-2 mt-2">
+                <button
+                  type="button"
+                  className="px-3 py-1 rounded bg-blue-600 text-white text-sm disabled:opacity-50"
+                  disabled={loading}
+                  onClick={handleSaveBid}
+                >
+                  {loading ? "Saving…" : "Save changes"}
+                </button>
+                <button
+                   type="button"
+                   className="px-3 py-1 rounded border text-sm"
+                   onClick={cancelEditBid}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
         </section>
       </div>
     </div>

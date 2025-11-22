@@ -42,72 +42,64 @@ const log = (...args) => { if (DEBUG) console.log('[DEBUG]', ...args); };
 
 // ===== app & CORS =====
 const app = express();
-app.set('trust proxy', 1);
+app.set("trust proxy", 1);
 
-// --- CORS setup (single definition) ---
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:3000',
-  'https://www.alexandriareview.org',
-];
-
+// --- CORS setup (simplified, robust) ---
 const corsOptions = {
-  origin(origin, cb) {
-    // allow server-to-server / curl with no Origin header
-    if (!origin) return cb(null, true);
+  origin(origin, callback) {
+    // Allow no-origin (curl, Postman, internal calls)
+    if (!origin) return callback(null, true);
 
-    if (allowedOrigins.includes(origin)) {
-      return cb(null, true);
+    // Explicitly allow your frontend origins
+    const allowed = [
+      "https://www.alexandriareview.org",
+      "https://alexandriareview.org",
+      "http://localhost:5173",
+      "http://localhost:3000",
+    ];
+
+    if (allowed.includes(origin)) {
+      return callback(null, true);
     }
 
-    console.warn('[CORS] blocked Origin:', origin);
-    return cb(new Error('Not allowed by CORS'));
+    console.warn("[CORS] blocked Origin:", origin);
+    return callback(new Error("Not allowed by CORS"));
   },
   credentials: true,
-  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "X-Requested-With",
+    "Accept",
+  ],
 };
 
-const corsMiddleware = cors(corsOptions);
+app.use(cors(corsOptions));
 
-// Apply CORS to **all** routes, all methods
-app.use((req, res, next) => {
-  res.setHeader('Vary', 'Origin');
-  corsMiddleware(req, res, next);
-});
-
-// debug request log
+// single debug logger (no duplicates)
 app.use((req, _res, next) => {
-  if (process.env.DEBUG_API === '1') {
-    if (req.method === 'OPTIONS') {
+  if (process.env.DEBUG_API === "1") {
+    if (req.method === "OPTIONS") {
       console.log(
-        '[PREFLIGHT]',
+        "[PREFLIGHT]",
+        req.method,
         req.url,
-        'Origin=',
+        "Origin=",
         req.headers.origin,
-        'ACR-Method=',
-        req.headers['access-control-request-method'],
-        'ACR-Headers=',
-        req.headers['access-control-request-headers']
+        "ACR-Method=",
+        req.headers["access-control-request-method"],
+        "ACR-Headers=",
+        req.headers["access-control-request-headers"]
       );
     } else {
-      console.log('[REQ]', req.method, req.url, 'Origin=', req.headers.origin || '');
-    }
-  }
-  next();
-});
-
-
-// debug request log
-app.use((req, _res, next) => {
-  if (process.env.DEBUG_API === '1') {
-    if (req.method === 'OPTIONS') {
-      console.log('[PREFLIGHT]', req.url,
-        'Origin=', req.headers.origin,
-        'ACR-Method=', req.headers['access-control-request-method'],
-        'ACR-Headers=', req.headers['access-control-request-headers']);
-    } else {
-      console.log('[REQ]', req.method, req.url, 'Origin=', req.headers.origin || '');
+      console.log(
+        "[REQ]",
+        req.method,
+        req.url,
+        "Origin=",
+        req.headers.origin || ""
+      );
     }
   }
   next();
@@ -116,6 +108,7 @@ app.use((req, _res, next) => {
 // parsers
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
 if (DEBUG) app.use((req, _res, next) => { console.log('[REQ]', req.method, req.url); next(); });
 
 // ===== db pool (MySQL) =====
