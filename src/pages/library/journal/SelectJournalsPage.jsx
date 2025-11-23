@@ -50,7 +50,26 @@ export default function SelectJournalsPage() {
 
   const handleEditTerms = () => {
     if (!selectedId) return;
+
+    const journal = journals.find((j) => j.id === selectedId);
+    if (journal) {
+      sessionStorage.setItem("selectedJournalId", String(journal.id));
+      sessionStorage.setItem("selectedJournalName", journal.name);
+    }
+
     nav(`/library/journal/terms/${selectedId}`);
+  };
+
+  const handleOpenJournalMarket = () => {
+    if (!selectedId) return;
+
+    const journal = journals.find((j) => j.id === selectedId);
+    if (journal) {
+      sessionStorage.setItem("selectedJournalId", String(journal.id));
+      sessionStorage.setItem("selectedJournalName", journal.name);
+    }
+
+    nav("/library/journal/market"); // or whatever route you mounted JournalMarketPage on
   };
 
   return (
@@ -143,6 +162,15 @@ export default function SelectJournalsPage() {
               >
                 Edit / Add Terms
               </button>
+
+              <button
+                className="px-4 py-2 rounded bg-indigo-600 text-white text-sm disabled:opacity-50"
+                disabled={!selectedId}
+                onClick={handleOpenJournalMarket}
+              >
+                Open Journal Market
+              </button>
+
             </div>
           </div>
         )}

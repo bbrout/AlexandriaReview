@@ -32,10 +32,10 @@ const JournalDashboardPage   = lazy(() => import("./pages/library/journal/Journa
 const JournalRegistrationPage= lazy(() => import("./pages/library/journal/JournalRegistrationPage.jsx"));
 const ManageJournalsPage     = lazy(() => import("./pages/library/journal/ManageJournalsPage.jsx"));
 const SelectJournalsPage     = lazy(() => import("./pages/library/journal/SelectJournalsPage.jsx"));
-const JournalTermsMaintenance= lazy(() =>  import("./pages/library/journal/JournalTermsMaintenance.jsx"));
+const JournalTermsMaintenance= lazy(() => import("./pages/library/journal/JournalTermsMaintenance.jsx"));
+const JournalMarketPage      = lazy(() => import("./pages/library/journal/JournalMarketPage.jsx"));
 
-
-// import
+// import help for journal registration
 const JournalRegistrationHelpPage = lazy(() => import("./pages/library/journal/JournalRegistrationHelpPage.jsx"));
 
 // Reader
@@ -97,6 +97,7 @@ export default function App() {
             <Route path="/library/journal/help"      element={<JournalRegistrationHelpPage />} />
             <Route path="/library/journal/select"    element={<SelectJournalsPage />} />
             <Route path="/library/journal/terms/:journalId" element={<JournalTermsMaintenance />}/>
+            <Route path="/library/journal/market"    element={<JournalMarketPage />}/>
 
             {/* Reader */}
             <Route path="/reader/landing" element={<ReaderLandingPage />} />

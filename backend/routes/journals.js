@@ -32,12 +32,29 @@ function requireLibrary(req, res, next) {
 export default function journalsRouter(db) {
   const router = express.Router();
 
+  const q = (sql, params = []) =>
+    new Promise((resolve, reject) => {
+      db.query(sql, params, (err, rows) => {
+        if (err) return reject(err);
+        resolve(rows);
+      });
+    });
+
+  // Guard: must be logged in via Library Portal
+  function requireLibrarySession(req, res, next) {
+    if (!req.session || !req.session.libraryId) {
+      return res.status(401).json({ ok: false, error: "unauthorized" });
+    }
+    next();
+  }
+
   // --- OJS helpers ---
-  const trimBase = (u) => String(u || '').trim().replace(/\/+$/,'');
+  const trimBase = (u) => String(u || "").trim().replace(/\/+$/, "");
+
   const toIntOrNull = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-};
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
 
 async function fetchJSON(url, headers = {}, timeoutMs = 15000) {
   const ac = new AbortController();
@@ -568,6 +585,202 @@ router.delete('/:id', requireLibrary, (req, res) => {
     } catch (e) {
       console.error('POST /api/journals/:id/terms error', e);
       return res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ======================================================
+  // Journal market: asks
+  // URL base: /api/journals/:journalId/market/ask
+  // ======================================================
+
+  // GET: current market ask for this journal
+  router.get("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+    try {
+      const journalId = Number(req.params.journalId || 0);
+      if (!journalId) {
+        return res.status(400).json({ ok: false, error: "invalid_journal_id" });
+      }
+
+      const rows = await q(
+        `SELECT
+           id,
+           journal_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5,
+           created_at
+         FROM journal_market_asks
+         WHERE journal_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        [journalId]
+      );
+
+      if (!rows.length) {
+        return res.status(404).json({
+          ok: false,
+          error: "no_market_ask",
+          message: "This journal has no active ask in the market.",
+        });
+      }
+
+      return res.json({
+        ok: true,
+        inMarket: true,
+        ask: rows[0],
+      });
+    } catch (e) {
+      console.error("GET /journals/:journalId/market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // POST: publish latest journal_terms as a market ask
+  router.post("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+    try {
+      const journalId = Number(req.params.journalId || 0);
+      if (!journalId) {
+        return res.status(400).json({ ok: false, error: "invalid_journal_id" });
+      }
+
+      // find latest journal_terms
+      const termsRows = await q(
+        `SELECT
+           initial_ask_percent,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM journal_terms
+         WHERE journal_id = ?
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+        [journalId]
+      );
+
+      if (!termsRows.length) {
+        return res.status(400).json({
+          ok: false,
+          error: "no_terms_found",
+          message: "This journal has no terms defined yet.",
+        });
+      }
+
+      const t = termsRows[0];
+
+      // ensure only one ask per journal
+      await q("DELETE FROM journal_market_asks WHERE journal_id = ?", [journalId]);
+
+      await q(
+        `INSERT INTO journal_market_asks (
+           journal_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5,
+           created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          journalId,
+          t.initial_ask_percent,
+          t.max_gas_price_gwei,
+          t.class_code,
+          t.division_code,
+          t.section_code1,
+          t.section_code2,
+          t.section_code3,
+          t.section_code4,
+          t.section_code5,
+        ]
+      );
+
+      return res.json({ ok: true });
+    } catch (e) {
+      console.error("POST /journals/:journalId/market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // PUT: update current ask percent_to_journal
+  router.put("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+    try {
+      const journalId = Number(req.params.journalId || 0);
+      if (!journalId) {
+        return res.status(400).json({ ok: false, error: "invalid_journal_id" });
+      }
+
+      let { percent_to_journal } = req.body || {};
+      const pct = Number(percent_to_journal);
+
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_percent_to_journal",
+        });
+      }
+
+      const result = await q(
+        "UPDATE journal_market_asks SET percent_to_journal = ? WHERE journal_id = ?",
+        [pct, journalId]
+      );
+
+      if (!result.affectedRows) {
+        return res.status(404).json({
+          ok: false,
+          error: "no_market_ask",
+        });
+      }
+
+      return res.json({ ok: true, percent_to_journal: pct });
+    } catch (e) {
+      console.error("PUT /journals/:journalId/market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // DELETE: withdraw journal from market (remove ask)
+  router.delete("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+    try {
+      const journalId = Number(req.params.journalId || 0);
+      if (!journalId) {
+        return res.status(400).json({ ok: false, error: "invalid_journal_id" });
+      }
+
+      const result = await q(
+        "DELETE FROM journal_market_asks WHERE journal_id = ?",
+        [journalId]
+      );
+
+      if (!result.affectedRows) {
+        return res.status(404).json({
+          ok: false,
+          error: "no_market_ask",
+          message: "No active market ask found to delete.",
+        });
+      }
+
+      return res.json({
+        ok: true,
+        message: "Journal has been withdrawn from the reviewer market.",
+      });
+    } catch (e) {
+      console.error("DELETE /journals/:journalId/market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
     }
   });
 
