@@ -1,5 +1,4 @@
-// src/pages/journal/JournalMarketPage.jsx
-
+// src/pages/library/journal/JournalMarketPage.jsx
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiJson } from "@/lib/api";
@@ -9,11 +8,10 @@ export default function JournalMarketPage() {
   const DEBUG =
     import.meta.env.VITE_DEBUG_UI === "1" || import.meta.env.DEV;
 
-  // Guard / identity state
+  // Guard / identity
   const [phase, setPhase] = useState("checking"); // "checking" | "error" | "ready"
   const [errorKind, setErrorKind] = useState(null); // "noJournal" | "server"
   const [errorMsg, setErrorMsg] = useState("");
-
   const [journalId, setJournalId] = useState(null);
   const [journalName, setJournalName] = useState("");
 
@@ -21,7 +19,6 @@ export default function JournalMarketPage() {
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [marketError, setMarketError] = useState("");
-
   const [inMarket, setInMarket] = useState(false);
   const [currentAsk, setCurrentAsk] = useState(null); // latest journal_market_asks row
 
@@ -29,6 +26,11 @@ export default function JournalMarketPage() {
   const [editingAsk, setEditingAsk] = useState(false);
   const [editPercent, setEditPercent] = useState("");
   const [editError, setEditError] = useState("");
+
+  // View-market modal state
+  const [showModal, setShowModal] = useState(false);
+  const [lowestAsk, setLowestAsk] = useState(null);
+  const [highestBid, setHighestBid] = useState(null);
 
   // -------------------------------------------------------
   // 1. Guard: must have a selected journal
@@ -38,9 +40,9 @@ export default function JournalMarketPage() {
     setErrorKind(null);
     setErrorMsg("");
 
-    // You can adjust these keys to match your existing SelectJournalPage
     const storedId = sessionStorage.getItem("selectedJournalId");
-    const storedName = sessionStorage.getItem("selectedJournalName") || "";
+    const storedName =
+      sessionStorage.getItem("selectedJournalName") || "";
 
     if (!storedId) {
       setErrorKind("noJournal");
@@ -57,11 +59,10 @@ export default function JournalMarketPage() {
   }, []);
 
   // -------------------------------------------------------
-  // 2. Load current market status once guard passes
+  // 2. Load current journal market status (/market/ask)
   // -------------------------------------------------------
   useEffect(() => {
     if (phase !== "ready" || !journalId) return;
-
     let cancelled = false;
 
     async function loadMarketStatus() {
@@ -77,11 +78,9 @@ export default function JournalMarketPage() {
             credentials: "include",
           }
         );
-
         if (cancelled) return;
 
         const resJson = res?.json || {};
-
         if (res.ok && resJson.ok) {
           setInMarket(!!resJson.inMarket);
           setCurrentAsk(resJson.ask || null);
@@ -93,7 +92,9 @@ export default function JournalMarketPage() {
           // No active ask
           setInMarket(false);
           setCurrentAsk(null);
-          setStatusMsg("This journal is not currently in the reviewer market.");
+          setStatusMsg(
+            "This journal is not currently in the reviewer market."
+          );
         } else {
           setStatusMsg("Failed to load journal market status.");
         }
@@ -136,7 +137,8 @@ export default function JournalMarketPage() {
           "This journal’s terms have been published as an ask to the reviewer market."
         );
         setInMarket(true);
-        // refresh current ask
+
+        // Refresh the current ask from the market table
         const refreshed = await apiJson(
           `/api/journals/${journalId}/market/ask`,
           {
@@ -184,7 +186,6 @@ export default function JournalMarketPage() {
           credentials: "include",
         }
       );
-
       const resJson = res?.json || {};
 
       if (res.ok && resJson.ok) {
@@ -233,7 +234,6 @@ export default function JournalMarketPage() {
 
   async function handleSaveAsk() {
     if (!journalId) return;
-
     setEditError("");
     setStatusMsg("");
 
@@ -253,7 +253,6 @@ export default function JournalMarketPage() {
           body: { percent_to_journal: pct },
         }
       );
-
       const resJson = res?.json || {};
 
       if (res.ok && resJson.ok) {
@@ -280,7 +279,38 @@ export default function JournalMarketPage() {
   }
 
   // -------------------------------------------------------
-  // 6. Guard render states
+  // 6. View-market: load lowest ask & highest bid
+  // -------------------------------------------------------
+  async function refreshMarketView() {
+    if (!journalId) return;
+    try {
+      const res = await apiJson(
+        `/api/journals/${journalId}/market/status`,
+        {
+          method: "GET",
+          credentials: "include",
+        }
+      );
+      const resJson = res?.json || {};
+      if (res.ok && resJson.ok) {
+        setLowestAsk(resJson.lowestAsk || null);
+        setHighestBid(resJson.highestBid || null);
+      } else {
+        console.error("Error fetching market data");
+      }
+    } catch (err) {
+      console.error("Error refreshing market", err);
+    }
+  }
+
+  function openMarketModal() {
+    setShowModal(true);
+    // Load / refresh market snapshot when the modal opens
+    refreshMarketView();
+  }
+
+  // -------------------------------------------------------
+  // 7. Guard render states
   // -------------------------------------------------------
   if (phase === "checking") {
     return (
@@ -303,6 +333,7 @@ export default function JournalMarketPage() {
         <div className="w-full max-w-md text-center space-y-4">
           <h1 className="text-xl font-semibold">Journal Market</h1>
           <p className="text-red-700 text-sm">{errorMsg}</p>
+
           {errorKind === "noJournal" && (
             <button
               className="mt-4 px-4 py-2 rounded bg-blue-600 text-white"
@@ -311,6 +342,7 @@ export default function JournalMarketPage() {
               Go to Library Portal
             </button>
           )}
+
           {errorKind === "server" && (
             <button
               className="mt-4 px-4 py-2 rounded bg-blue-600 text-white"
@@ -325,8 +357,11 @@ export default function JournalMarketPage() {
   }
 
   // -------------------------------------------------------
-  // 7. Normal page (phase === "ready")
+  // 8. Normal page (phase === "ready")
   // -------------------------------------------------------
+  const isThisJournalLowestAsk =
+    !!lowestAsk && lowestAsk.journal_id === journalId;
+
   return (
     <div className="min-h-screen flex flex-col items-center justify-start p-6">
       <div className="w-full max-w-2xl space-y-4">
@@ -334,7 +369,8 @@ export default function JournalMarketPage() {
           <h1 className="text-2xl font-semibold">Journal Market</h1>
           <button
             className="text-sm underline"
-            onClick={() => nav("/library/journals")}
+            // Adjust this path if your journal-management route differs
+            onClick={() => nav("/library/journal/manage")}
           >
             Back to Journal Management
           </button>
@@ -345,6 +381,7 @@ export default function JournalMarketPage() {
             Managing journal: <strong>{journalName}</strong>
           </p>
         )}
+
         {DEBUG && (
           <div className="mt-2 text-xs text-slate-600 border rounded p-2 bg-slate-50">
             <div>
@@ -370,8 +407,8 @@ export default function JournalMarketPage() {
           {inMarket && currentAsk && (
             <>
               <p className="text-sm text-green-700">
-                This journal is currently in the reviewer market with
-                an ask of{" "}
+                This journal is currently in the reviewer market with an
+                ask of{" "}
                 <strong>
                   {String(currentAsk.percent_to_journal)}%
                 </strong>{" "}
@@ -381,8 +418,7 @@ export default function JournalMarketPage() {
                 <div>
                   Classification:{" "}
                   <strong>
-                    {currentAsk.class_code} /{" "}
-                    {currentAsk.division_code}
+                    {currentAsk.class_code} / {currentAsk.division_code}
                   </strong>
                 </div>
                 {currentAsk.max_gas_price_gwei != null && (
@@ -402,8 +438,9 @@ export default function JournalMarketPage() {
           )}
 
           <div className="flex flex-wrap gap-3 mt-3">
+            {/* Enter or update ask */}
             <button
-              className="px-4 py-2 rounded bg-blue-600 text-white disabled:opacity-50"
+              className="px-4 py-2 rounded bg-blue-600 text-white text-sm disabled:opacity-50"
               onClick={() => {
                 if (inMarket) {
                   startEditAsk();
@@ -417,9 +454,10 @@ export default function JournalMarketPage() {
                 ? "Working…"
                 : inMarket
                 ? "Update journal ask"
-                : "Enter / Publish journal ask"}
+                : "Enter / publish journal ask"}
             </button>
 
+            {/* Withdraw from market */}
             <button
               type="button"
               onClick={handleWithdrawFromMarket}
@@ -429,15 +467,18 @@ export default function JournalMarketPage() {
               {loading ? "Working…" : "Take journal out of market"}
             </button>
 
+            {/* View market snapshot */}
             <button
               type="button"
-              disabled
-              className="px-4 py-2 rounded border text-sm opacity-60 cursor-not-allowed"
+              onClick={openMarketModal}
+              disabled={loading}
+              className="px-4 py-2 rounded bg-gray-800 text-white text-sm disabled:opacity-50"
             >
-              View reviewer market (coming soon)
+              {loading ? "Loading…" : "View market"}
             </button>
           </div>
 
+          {/* Inline edit block for updating ask */}
           {editingAsk && (
             <div className="mt-4 border rounded-lg p-4 bg-gray-50 space-y-3">
               <h3 className="text-sm font-semibold">
@@ -486,6 +527,64 @@ export default function JournalMarketPage() {
           )}
         </section>
       </div>
+
+      {/* View-market modal */}
+      {showModal && (
+        <div
+          className="fixed inset-0 flex justify-center items-center z-50 bg-black bg-opacity-40"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            className="bg-white p-6 rounded-lg shadow-lg w-full max-w-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="text-xl font-semibold mb-4">
+              Market overview
+            </h2>
+
+            <div className="mb-4">
+              <p className="text-sm text-gray-600">Lowest ask:</p>
+              <div className="text-lg font-semibold text-green-600">
+                {lowestAsk
+                ? `${lowestAsk.percent_to_journal}% to journal`
+                : "No active asks"}
+              </div>
+
+              {lowestAsk && (
+                <p className="mt-1 text-xs text-gray-700">
+                  {isThisJournalLowestAsk
+                    ? "This journal currently has the lowest asking percentage (in the money)."
+                    : "This journal is not the lowest ask in the market."}
+                </p>
+              )}
+            </div>
+
+            <div className="mb-4">
+              <p className="text-sm text-gray-600">Highest bid:</p>
+              <div className="text-lg font-semibold text-blue-600">
+                {highestBid
+                  ? `${highestBid.percent_to_journal}% to journal`
+                  : "No bids yet"}
+              </div>
+            </div>
+
+            <div className="flex justify-between mt-4">
+              <button
+                onClick={() => setShowModal(false)}
+                className="px-4 py-2 rounded bg-gray-600 text-white text-sm"
+              >
+                Close
+              </button>
+              <button
+                onClick={refreshMarketView}
+                className="px-4 py-2 rounded bg-green-600 text-white text-sm"
+              >
+                Refresh market
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -40,6 +40,61 @@ export default function journalsRouter(db) {
       });
     });
 
+  // ---- Market helpers: subject compatibility (class/division/sections) ----
+
+  const normStr = (v) => {
+    if (v === null || v === undefined) return null;
+    const s = String(v).trim();
+    return s === "" ? null : s;
+  };
+
+  const extractSections = (row) => {
+    const raw = [
+      row.section_code1,
+      row.section_code2,
+      row.section_code3,
+      row.section_code4,
+      row.section_code5,
+    ];
+    const set = new Set();
+    for (const v of raw) {
+      const s = normStr(v);
+      if (s) set.add(s);
+    }
+    return set;
+  };
+
+  const subjectsCompatible = (a, b) => {
+    const classA = normStr(a.class_code);
+    const classB = normStr(b.class_code);
+    if (!classA || !classB) return false;
+    if (classA !== classB) return false;
+
+    const divA = normStr(a.division_code);
+    const divB = normStr(b.division_code);
+
+    // Symmetric division rule:
+    // - both null -> ok
+    // - one null -> ok (broad vs specific)
+    // - both non-null and equal -> ok
+    // - else -> incompatible
+    if (divA && divB && divA !== divB) {
+      return false;
+    }
+
+    const secA = extractSections(a);
+    const secB = extractSections(b);
+
+    if (secA.size === 0 && secB.size === 0) return true;
+    if (secA.size === 0 || secB.size === 0) return true;
+
+    // both non-empty: require non-empty intersection
+    for (const s of secA) {
+      if (secB.has(s)) return true;
+    }
+    return false;
+  };
+
   // Guard: must be logged in via Library Portal
   function requireLibrarySession(req, res, next) {
     if (!req.session || !req.session.libraryId) {
@@ -783,6 +838,304 @@ router.delete('/:id', requireLibrary, (req, res) => {
       return res.status(500).json({ ok: false, error: "server_error" });
     }
   });
+
+  // GET /api/journals/:journalId/market/view
+  // Returns blind market view for a given journal:
+  // - actorInMarket (does this journal have an active ask)
+  // - actorAskPct
+  // - lowestAskPct (in this subject scope, including self)
+  // - highestBidPct (reviewer bids compatible with this journal, excluding blacklist)
+  // - actorInTheMoney (is actorAskPct == lowestAskPct)
+  router.get("/:journalId/market/view", requireLibrarySession, async (req, res) => {
+    try {
+      const journalId = Number(req.params.journalId || 0);
+      if (!Number.isFinite(journalId) || journalId <= 0) {
+        return res.status(400).json({ ok: false, error: "invalid_journal_id" });
+      }
+
+      // 1) Load this journal's active ask (if any) from journal_market_asks
+      const actorAsks = await q(
+        `SELECT
+           journal_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM journal_market_asks
+         WHERE journal_id = ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [journalId]
+      );
+
+      const actorAsk = actorAsks[0] || null;
+      const actorInMarket = !!actorAsk;
+
+      if (!actorAsk) {
+        // Journal is not in the market at all; still compute overall best prices
+        // but actorAskPct and actorInTheMoney will reflect that.
+      }
+
+      // We need some subject context to compute compatibility. If the journal
+      // has no ask, we can't derive a subject, so we just compute global
+      // best numbers with no subject filter.
+      let subjectContext = null;
+      if (actorAsk) {
+        subjectContext = {
+          class_code: actorAsk.class_code,
+          division_code: actorAsk.division_code,
+          section_code1: actorAsk.section_code1,
+          section_code2: actorAsk.section_code2,
+          section_code3: actorAsk.section_code3,
+          section_code4: actorAsk.section_code4,
+          section_code5: actorAsk.section_code5,
+        };
+      }
+
+      // 2) Load all journal asks and filter by subject compatibility
+      const allAsks = await q(
+        `SELECT
+           journal_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM journal_market_asks`
+      );
+
+      let filteredAsks = allAsks;
+      if (subjectContext) {
+        filteredAsks = allAsks.filter((row) =>
+          subjectsCompatible(subjectContext, row)
+        );
+      }
+
+      let lowestAskPct = null;
+      for (const row of filteredAsks) {
+        const pct = row.percent_to_journal != null
+          ? Number(row.percent_to_journal)
+          : null;
+        if (pct == null || !Number.isFinite(pct)) continue;
+        if (lowestAskPct === null || pct < lowestAskPct) {
+          lowestAskPct = pct;
+        }
+      }
+
+      // 3) Load reviewer bids, excluding blacklist pairs for *this* journal,
+      // then filter by subject compatibility, then find highest bid.
+      const allBids = await q(
+        `SELECT
+           b.reviewer_id,
+           b.percent_to_journal,
+           b.max_gas_price_gwei,
+           b.class_code,
+           b.division_code,
+           b.section_code1,
+           b.section_code2,
+           b.section_code3,
+           b.section_code4,
+           b.section_code5
+         FROM reviewer_market_bids b
+         WHERE NOT EXISTS (
+           SELECT 1
+           FROM reviewer_journal_blacklist x
+           WHERE x.reviewer_id = b.reviewer_id
+             AND x.journal_id = ?
+         )`,
+        [journalId]
+      );
+
+      let filteredBids = allBids;
+      if (subjectContext) {
+        filteredBids = allBids.filter((row) =>
+          subjectsCompatible(subjectContext, row)
+        );
+      }
+
+      let highestBidPct = null;
+      for (const row of filteredBids) {
+        const pct = row.percent_to_journal != null
+          ? Number(row.percent_to_journal)
+          : null;
+        if (pct == null || !Number.isFinite(pct)) continue;
+        if (highestBidPct === null || pct > highestBidPct) {
+          highestBidPct = pct;
+        }
+      }
+
+      const actorAskPct = actorAsk
+        ? Number(actorAsk.percent_to_journal)
+        : null;
+
+      const actorInTheMoney =
+        actorInMarket &&
+        lowestAskPct !== null &&
+        actorAskPct === lowestAskPct;
+
+      return res.json({
+        ok: true,
+        actorInMarket,
+        actorAskPct,
+        lowestAskPct,
+        highestBidPct,
+        actorInTheMoney,
+      });
+    } catch (e) {
+      console.error("GET /:journalId/market/view error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+// This can go into your router (e.g., in `journalRoutes.js` or `reviewerRoutes.js`)
+
+router.get("/market-status", async (req, res) => {
+  try {
+    const journalId = req.query.journalId;
+    if (!journalId) {
+      return res.status(400).json({ error: "Journal ID is required" });
+    }
+
+    // Get the lowest ask for the journal
+    const lowestAsk = await q(
+      `SELECT percent_to_journal, class_code, division_code, created_at 
+       FROM journal_market_asks
+       WHERE journal_id = ? 
+       ORDER BY percent_to_journal ASC 
+       LIMIT 1`,
+      [journalId]
+    );
+
+    // Get the highest bid from reviewers for this journal
+    const highestBid = await q(
+      `SELECT percent_to_journal, class_code, division_code, created_at 
+       FROM reviewer_market_bids 
+       WHERE class_code = ? 
+       ORDER BY percent_to_journal DESC 
+       LIMIT 1`,
+      [lowestAsk[0]?.class_code]  // assuming class_code matches for simplicity
+    );
+
+    return res.json({
+      ok: true,
+      lowestAsk: lowestAsk[0] || null,
+      highestBid: highestBid[0] || null,
+    });
+  } catch (error) {
+    console.error("Error fetching market status:", error);
+    return res.status(500).json({ error: "Internal Server Error" });
+  }
+});
+
+// Backend route to get the market status (lowest ask, highest bid)
+router.get('/api/journals/:journalId/market/status', async (req, res) => {
+  const { journalId } = req.params;
+
+  try {
+    // Fetch the lowest ask
+    const lowestAsk = await q(
+      `SELECT * FROM journal_market_asks WHERE journal_id = ? ORDER BY percent_to_journal ASC LIMIT 1`,
+      [journalId]
+    );
+
+    // Fetch the highest bid
+    const highestBid = await q(
+      `SELECT * FROM reviewer_market_bids WHERE journal_id = ? ORDER BY percent_to_journal DESC LIMIT 1`,
+      [journalId]
+    );
+
+    // Respond with the data
+    res.json({
+      ok: true,
+      lowestAsk: lowestAsk[0] || null,
+      highestBid: highestBid[0] || null,
+    });
+  } catch (err) {
+    console.error('Error fetching market status', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+  // -----------------------------------------------------------
+  // GET /api/journals/:journalId/market/status
+  // Returns:
+  //   - inMarket: whether THIS journal has an active ask
+  //   - lowestAsk: the globally lowest ask (very naive for now)
+  //   - highestBid: the globally highest bid (very naive for now)
+  // -----------------------------------------------------------
+  router.get("/:journalId/market/status", requireLibrarySession, async (req, res) => {
+    try {
+      const journalId = Number(req.params.journalId || 0);
+      const libraryId = req.session.libraryId;
+
+      if (!journalId || !Number.isFinite(journalId)) {
+        return res.status(400).json({ ok: false, error: "bad_journal_id" });
+      }
+
+      // Make sure this journal actually belongs to the logged-in library
+      const journals = await q(
+        `SELECT id
+           FROM journals
+          WHERE id = ? AND library_id = ?`,
+        [journalId, libraryId]
+      );
+      if (!journals.length) {
+        return res
+          .status(404)
+          .json({ ok: false, error: "journal_not_found_or_not_owned" });
+      }
+
+      // Is THIS journal currently in the market?
+      const askRows = await q(
+        `SELECT *
+           FROM journal_market_asks
+          WHERE journal_id = ?
+          ORDER BY created_at DESC
+          LIMIT 1`,
+        [journalId]
+      );
+      const inMarket = askRows.length > 0;
+
+      // Naive global lowest ask (we'll add Dewey + blacklist pruning later)
+      const lowestAskRows = await q(
+        `SELECT jma.*
+           FROM journal_market_asks jma
+          ORDER BY jma.percent_to_journal ASC, jma.created_at ASC
+          LIMIT 1`
+      );
+      const lowestAsk = lowestAskRows[0] || null;
+
+      // Naive global highest bid
+      const highestBidRows = await q(
+        `SELECT rmb.*
+           FROM reviewer_market_bids rmb
+          ORDER BY rmb.percent_to_journal DESC, rmb.created_at ASC
+          LIMIT 1`
+      );
+      const highestBid = highestBidRows[0] || null;
+
+      return res.json({
+        ok: true,
+        inMarket,
+        lowestAsk,
+        highestBid,
+      });
+    } catch (err) {
+      console.error("GET /:journalId/market/status error:", err);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+
 
   return router;
 }

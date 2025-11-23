@@ -38,6 +38,54 @@ export default function reviewerRouter(db) {
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
 
+  // ---- Market helpers: subject compatibility (class/division/sections) ----
+
+  const normStr = (v) => {
+    if (v === null || v === undefined) return null;
+    const s = String(v).trim();
+    return s === "" ? null : s;
+  };
+
+  const extractSections = (row) => {
+    const raw = [
+      row.section_code1,
+      row.section_code2,
+      row.section_code3,
+      row.section_code4,
+      row.section_code5,
+    ];
+    const set = new Set();
+    for (const v of raw) {
+      const s = normStr(v);
+      if (s) set.add(s);
+    }
+    return set;
+  };
+
+  const subjectsCompatible = (a, b) => {
+    const classA = normStr(a.class_code);
+    const classB = normStr(b.class_code);
+    if (!classA || !classB) return false;
+    if (classA !== classB) return false;
+
+    const divA = normStr(a.division_code);
+    const divB = normStr(b.division_code);
+
+    // Symmetric division rule
+    if (divA && divB && divA !== divB) return false;
+
+    const secA = extractSections(a);
+    const secB = extractSections(b);
+
+    if (secA.size === 0 && secB.size === 0) return true;
+    if (secA.size === 0 || secB.size === 0) return true;
+
+    for (const s of secA) {
+      if (secB.has(s)) return true;
+    }
+    return false;
+  };
+
   // Require a logged-in reviewer; we expect reviewerId in the session
   function requireReviewer(req, res, next) {
     const rid =
@@ -677,9 +725,6 @@ router.put("/reviewer/market/bid", requireReviewer, async (req, res) => {
   }
 });
 
-
-
-
  // NEW: withdraw reviewer from market
   router.delete("/reviewer/market/bid", requireReviewerSession, (req, res) => {
     const reviewerId = req.session.reviewerId;
@@ -706,6 +751,197 @@ router.put("/reviewer/market/bid", requireReviewer, async (req, res) => {
       }
     );
   });
+
+  // GET /api/reviewer/market/view
+  // Returns blind market view from the reviewer's perspective:
+  // - actorInMarket (does this reviewer have an active bid)
+  // - actorBidPct
+  // - highestBidPct (in this subject scope, including self)
+  // - lowestAskPct (journal asks compatible with this reviewer, excluding blacklist)
+  // - actorInTheMoney (is actorBidPct == highestBidPct)
+  router.get("/reviewer/market/view", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      if (!reviewerId) {
+        return res.status(401).json({ ok: false, error: "unauthorized" });
+      }
+
+      // 1) Load this reviewer's active bid from reviewer_market_bids
+      const actorBids = await q(
+        `SELECT
+           reviewer_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM reviewer_market_bids
+         WHERE reviewer_id = ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [reviewerId]
+      );
+
+      const actorBid = actorBids[0] || null;
+      const actorInMarket = !!actorBid;
+
+      let subjectContext = null;
+      if (actorBid) {
+        subjectContext = {
+          class_code: actorBid.class_code,
+          division_code: actorBid.division_code,
+          section_code1: actorBid.section_code1,
+          section_code2: actorBid.section_code2,
+          section_code3: actorBid.section_code3,
+          section_code4: actorBid.section_code4,
+          section_code5: actorBid.section_code5,
+        };
+      }
+
+      // 2) All reviewer bids; filter by subject compatibility to compute global highest bid
+      const allBids = await q(
+        `SELECT
+           reviewer_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM reviewer_market_bids`
+      );
+
+      let filteredBids = allBids;
+      if (subjectContext) {
+        filteredBids = allBids.filter((row) =>
+          subjectsCompatible(subjectContext, row)
+        );
+      }
+
+      let highestBidPct = null;
+      for (const row of filteredBids) {
+        const pct = row.percent_to_journal != null
+          ? Number(row.percent_to_journal)
+          : null;
+        if (pct == null || !Number.isFinite(pct)) continue;
+        if (highestBidPct === null || pct > highestBidPct) {
+          highestBidPct = pct;
+        }
+      }
+
+      // 3) Journal asks, excluding blacklist pairs for *this* reviewer
+      const allAsks = await q(
+        `SELECT
+           a.journal_id,
+           a.percent_to_journal,
+           a.max_gas_price_gwei,
+           a.class_code,
+           a.division_code,
+           a.section_code1,
+           a.section_code2,
+           a.section_code3,
+           a.section_code4,
+           a.section_code5
+         FROM journal_market_asks a
+         WHERE NOT EXISTS (
+           SELECT 1
+           FROM reviewer_journal_blacklist x
+           WHERE x.reviewer_id = ?
+             AND x.journal_id = a.journal_id
+         )`,
+        [reviewerId]
+      );
+
+      let filteredAsks = allAsks;
+      if (subjectContext) {
+        filteredAsks = allAsks.filter((row) =>
+          subjectsCompatible(subjectContext, row)
+        );
+      }
+
+      let lowestAskPct = null;
+      for (const row of filteredAsks) {
+        const pct = row.percent_to_journal != null
+          ? Number(row.percent_to_journal)
+          : null;
+        if (pct == null || !Number.isFinite(pct)) continue;
+        if (lowestAskPct === null || pct < lowestAskPct) {
+          lowestAskPct = pct;
+        }
+      }
+
+      const actorBidPct = actorBid
+        ? Number(actorBid.percent_to_journal)
+        : null;
+
+      const actorInTheMoney =
+        actorInMarket &&
+        highestBidPct !== null &&
+        actorBidPct === highestBidPct;
+
+      return res.json({
+        ok: true,
+        actorInMarket,
+        actorBidPct,
+        highestBidPct,
+        lowestAskPct,
+        actorInTheMoney,
+      });
+    } catch (e) {
+      console.error("GET /reviewer/market/view error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+// This can go into your router (e.g., in `journalRoutes.js` or `reviewerRoutes.js`)
+
+router.get("/market-status", async (req, res) => {
+  try {
+    const journalId = req.query.journalId;
+    if (!journalId) {
+      return res.status(400).json({ error: "Journal ID is required" });
+    }
+
+    // Get the lowest ask for the journal
+    const lowestAsk = await q(
+      `SELECT percent_to_journal, class_code, division_code, created_at 
+       FROM journal_market_asks
+       WHERE journal_id = ? 
+       ORDER BY percent_to_journal ASC 
+       LIMIT 1`,
+      [journalId]
+    );
+
+    // Get the highest bid from reviewers for this journal
+    const highestBid = await q(
+      `SELECT percent_to_journal, class_code, division_code, created_at 
+       FROM reviewer_market_bids 
+       WHERE class_code = ? 
+       ORDER BY percent_to_journal DESC 
+       LIMIT 1`,
+      [lowestAsk[0]?.class_code]  // assuming class_code matches for simplicity
+    );
+
+    return res.json({
+      ok: true,
+      lowestAsk: lowestAsk[0] || null,
+      highestBid: highestBid[0] || null,
+    });
+  } catch (error) {
+    console.error("Error fetching market status:", error);
+    return res.status(500).json({ error: "Internal Server Error" });
+  }
+});
+
+
+
 
   return router;
 }
