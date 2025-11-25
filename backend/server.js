@@ -22,6 +22,7 @@ import libraryAdminRouter from './routes/libraryAdmin.js';
 import journalsRouter from './routes/journals.js';
 import reviewerRouter from './routes/reviewerRoutes.js';
 import deweyRouter from "./routes/deweyRoutes.js";
+import reviewerJournalMarketRoutes from "./routes/reviewerJournalMarketRoutes.js";
 
 console.log("[SERVER] Starting Alexandria API server");
 
@@ -193,6 +194,7 @@ app.use('/api/library-auth', libraryAuthRouter(db, { sendMail, BASE_URL }));
 app.use('/api', libraryAdminRouter(db));   // required by your previous code
 app.use('/api', reviewerRouter(db));
 app.use("/api/dewey", deweyRouter(db));
+app.use("/api/market", reviewerJournalMarketRoutes(db));
 
 app.get("/api/__whoami", (req, res) => {
   res.json({

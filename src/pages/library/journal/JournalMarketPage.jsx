@@ -27,10 +27,10 @@ export default function JournalMarketPage() {
   const [editPercent, setEditPercent] = useState("");
   const [editError, setEditError] = useState("");
 
-  // View-market modal state
-  const [showModal, setShowModal] = useState(false);
-  const [lowestAsk, setLowestAsk] = useState(null);
-  const [highestBid, setHighestBid] = useState(null);
+  // Market summary (from /api/market/journal/:id/summary)
+  const [summary, setSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState("");
 
   // -------------------------------------------------------
   // 1. Guard: must have a selected journal
@@ -78,9 +78,10 @@ export default function JournalMarketPage() {
             credentials: "include",
           }
         );
-        if (cancelled) return;
 
+        if (cancelled) return;
         const resJson = res?.json || {};
+
         if (res.ok && resJson.ok) {
           setInMarket(!!resJson.inMarket);
           setCurrentAsk(resJson.ask || null);
@@ -108,6 +109,7 @@ export default function JournalMarketPage() {
     }
 
     loadMarketStatus();
+
     return () => {
       cancelled = true;
     };
@@ -279,35 +281,59 @@ export default function JournalMarketPage() {
   }
 
   // -------------------------------------------------------
-  // 6. View-market: load lowest ask & highest bid
+  // 6. View-market summary: lowest ask, highest bid, "in the money"
   // -------------------------------------------------------
-  async function refreshMarketView() {
+  async function loadMarketSummary() {
     if (!journalId) return;
+    setSummaryLoading(true);
+    setSummaryError("");
+
     try {
       const res = await apiJson(
-        `/api/journals/${journalId}/market/status`,
+        `/api/market/journal/${journalId}/summary`,
         {
           method: "GET",
           credentials: "include",
         }
       );
       const resJson = res?.json || {};
+
       if (res.ok && resJson.ok) {
-        setLowestAsk(resJson.lowestAsk || null);
-        setHighestBid(resJson.highestBid || null);
+        setSummary(resJson);
+        if (res.ok && resJson.ok) {
+          setSummary(resJson);
+          if (DEBUG) {
+            console.log("[JournalMarket] summary from API", resJson);
+          }
+        }
+ 
+     } else if (
+        res.status === 401 ||
+        resJson.error === "unauthorized_library"
+      ) {
+        setSummaryError(
+          "Your library session is not authorized. Please sign in again via the Library Portal."
+        );
+        setSummary(null);
       } else {
-        console.error("Error fetching market data");
+        setSummaryError("Failed to load market summary.");
+        setSummary(null);
       }
     } catch (err) {
-      console.error("Error refreshing market", err);
+      console.error("[JournalMarket] loadMarketSummary error", err);
+      setSummaryError("Network error while loading market summary.");
+      setSummary(null);
+    } finally {
+      setSummaryLoading(false);
     }
   }
 
-  function openMarketModal() {
-    setShowModal(true);
-    // Load / refresh market snapshot when the modal opens
-    refreshMarketView();
-  }
+  // Optional: auto-load summary when ready
+  useEffect(() => {
+    if (phase === "ready" && journalId) {
+      loadMarketSummary();
+    }
+  }, [phase, journalId]);
 
   // -------------------------------------------------------
   // 7. Guard render states
@@ -316,9 +342,7 @@ export default function JournalMarketPage() {
     return (
       <div className="min-h-screen flex items-center justify-center p-6">
         <div className="w-full max-w-md text-center">
-          <h1 className="text-xl font-semibold mb-4">
-            Journal Market
-          </h1>
+          <h1 className="text-xl font-semibold mb-4">Journal Market</h1>
           <p className="text-sm text-gray-600">
             Checking your journal selection…
           </p>
@@ -333,7 +357,6 @@ export default function JournalMarketPage() {
         <div className="w-full max-w-md text-center space-y-4">
           <h1 className="text-xl font-semibold">Journal Market</h1>
           <p className="text-red-700 text-sm">{errorMsg}</p>
-
           {errorKind === "noJournal" && (
             <button
               className="mt-4 px-4 py-2 rounded bg-blue-600 text-white"
@@ -342,7 +365,6 @@ export default function JournalMarketPage() {
               Go to Library Portal
             </button>
           )}
-
           {errorKind === "server" && (
             <button
               className="mt-4 px-4 py-2 rounded bg-blue-600 text-white"
@@ -359,9 +381,6 @@ export default function JournalMarketPage() {
   // -------------------------------------------------------
   // 8. Normal page (phase === "ready")
   // -------------------------------------------------------
-  const isThisJournalLowestAsk =
-    !!lowestAsk && lowestAsk.journal_id === journalId;
-
   return (
     <div className="min-h-screen flex flex-col items-center justify-start p-6">
       <div className="w-full max-w-2xl space-y-4">
@@ -369,7 +388,6 @@ export default function JournalMarketPage() {
           <h1 className="text-2xl font-semibold">Journal Market</h1>
           <button
             className="text-sm underline"
-            // Adjust this path if your journal-management route differs
             onClick={() => nav("/library/journal/manage")}
           >
             Back to Journal Management
@@ -393,6 +411,7 @@ export default function JournalMarketPage() {
         {statusMsg && (
           <div className="text-sm mt-2 text-gray-800">{statusMsg}</div>
         )}
+
         {marketError && (
           <div className="text-sm mt-2 text-red-700">{marketError}</div>
         )}
@@ -400,19 +419,16 @@ export default function JournalMarketPage() {
         <section className="mt-4 border rounded-lg p-4 space-y-3">
           <h2 className="text-lg font-semibold">Reviewer Market</h2>
           <p className="text-sm text-gray-600">
-            This market matches this journal’s ask against reviewers
-            who are willing to share a percentage of the author’s fee.
+            This market matches this journal’s ask against reviewers who are
+            willing to share a percentage of the author’s fee.
           </p>
 
           {inMarket && currentAsk && (
             <>
               <p className="text-sm text-green-700">
-                This journal is currently in the reviewer market with an
-                ask of{" "}
-                <strong>
-                  {String(currentAsk.percent_to_journal)}%
-                </strong>{" "}
-                to journal.
+                This journal is currently in the reviewer market with an ask of{" "}
+                <strong>{String(currentAsk.percent_to_journal)}%</strong> to
+                journal.
               </p>
               <div className="text-sm border rounded p-3 bg-gray-50">
                 <div>
@@ -467,26 +483,92 @@ export default function JournalMarketPage() {
               {loading ? "Working…" : "Take journal out of market"}
             </button>
 
-            {/* View market snapshot */}
+            {/* View market (inline summary, no popup) */}
             <button
               type="button"
-              onClick={openMarketModal}
-              disabled={loading}
-              className="px-4 py-2 rounded bg-gray-800 text-white text-sm disabled:opacity-50"
+              onClick={loadMarketSummary}
+              disabled={summaryLoading}
+              className="px-4 py-2 rounded border text-sm disabled:opacity-50"
             >
-              {loading ? "Loading…" : "View market"}
+              {summaryLoading ? "Refreshing market…" : "View market"}
             </button>
           </div>
+
+          {summaryError && (
+            <div className="mt-3 text-sm text-red-700">{summaryError}</div>
+          )}
+
+{summary && (() => {
+  // Normalise what we got back from the API into clean numbers or null
+  const rawLowest =
+    typeof summary.lowestAsk === "number"
+      ? summary.lowestAsk
+      : summary.lowestAskPercent != null
+      ? Number(summary.lowestAskPercent)
+      : null;
+
+  const rawHighest =
+    typeof summary.highestBid === "number"
+      ? summary.highestBid
+      : summary.highestBidPercent != null
+      ? Number(summary.highestBidPercent)
+      : null;
+
+  const lowestAskDisplay =
+    Number.isFinite(rawLowest) ? rawLowest.toFixed(2) : null;
+  const highestBidDisplay =
+    Number.isFinite(rawHighest) ? rawHighest.toFixed(2) : null;
+
+  const journalInMoney = !!summary.journalInMoney;
+
+  return (
+    <div className="mt-4 border rounded-lg p-4 bg-slate-50 space-y-2">
+      <h3 className="text-sm font-semibold">Market overview</h3>
+
+      <p className="text-sm">
+        Lowest ask in this classification segment:{" "}
+        {lowestAskDisplay != null ? (
+          <strong>{lowestAskDisplay}% to journal</strong>
+        ) : (
+          <span>no active asks</span>
+        )}
+      </p>
+
+      <p className="text-sm">
+        Highest reviewer bid in this classification segment:{" "}
+        {highestBidDisplay != null ? (
+          <strong>{highestBidDisplay}% to journal</strong>
+        ) : (
+          <span>no active bids</span>
+        )}
+      </p>
+
+      {journalInMoney && lowestAskDisplay != null && (
+        <p className="text-sm text-green-700">
+          This journal currently has the lowest ask in its segment (in the
+          money).
+        </p>
+      )}
+
+      {!journalInMoney && lowestAskDisplay != null && (
+        <p className="text-sm text-gray-700">
+          This journal is currently out of the money (another journal has an
+          equal or lower ask with earlier priority).
+        </p>
+      )}
+    </div>
+  );
+})()}
+
+
 
           {/* Inline edit block for updating ask */}
           {editingAsk && (
             <div className="mt-4 border rounded-lg p-4 bg-gray-50 space-y-3">
-              <h3 className="text-sm font-semibold">
-                Update journal ask
-              </h3>
+              <h3 className="text-sm font-semibold">Update journal ask</h3>
               <p className="text-xs text-gray-600">
-                Adjust the percentage of the author’s fee that this
-                journal will retain.
+                Adjust the percentage of the author’s fee that this journal
+                will retain.
               </p>
               <div className="flex items-center gap-2">
                 <label className="text-sm">
@@ -527,64 +609,6 @@ export default function JournalMarketPage() {
           )}
         </section>
       </div>
-
-      {/* View-market modal */}
-      {showModal && (
-        <div
-          className="fixed inset-0 flex justify-center items-center z-50 bg-black bg-opacity-40"
-          onClick={() => setShowModal(false)}
-        >
-          <div
-            className="bg-white p-6 rounded-lg shadow-lg w-full max-w-md"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 className="text-xl font-semibold mb-4">
-              Market overview
-            </h2>
-
-            <div className="mb-4">
-              <p className="text-sm text-gray-600">Lowest ask:</p>
-              <div className="text-lg font-semibold text-green-600">
-                {lowestAsk
-                ? `${lowestAsk.percent_to_journal}% to journal`
-                : "No active asks"}
-              </div>
-
-              {lowestAsk && (
-                <p className="mt-1 text-xs text-gray-700">
-                  {isThisJournalLowestAsk
-                    ? "This journal currently has the lowest asking percentage (in the money)."
-                    : "This journal is not the lowest ask in the market."}
-                </p>
-              )}
-            </div>
-
-            <div className="mb-4">
-              <p className="text-sm text-gray-600">Highest bid:</p>
-              <div className="text-lg font-semibold text-blue-600">
-                {highestBid
-                  ? `${highestBid.percent_to_journal}% to journal`
-                  : "No bids yet"}
-              </div>
-            </div>
-
-            <div className="flex justify-between mt-4">
-              <button
-                onClick={() => setShowModal(false)}
-                className="px-4 py-2 rounded bg-gray-600 text-white text-sm"
-              >
-                Close
-              </button>
-              <button
-                onClick={refreshMarketView}
-                className="px-4 py-2 rounded bg-green-600 text-white text-sm"
-              >
-                Refresh market
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

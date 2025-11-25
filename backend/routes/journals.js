@@ -1,5 +1,6 @@
 // backend/routes/journals.js
 import express from 'express';
+import { runJournalMarketSummary } from "../lib/marketCore.js";
 
 // helper
 const normWallet = (w) => String(w || '').trim().toLowerCase();
@@ -32,15 +33,28 @@ function requireLibrary(req, res, next) {
 export default function journalsRouter(db) {
   const router = express.Router();
 
+  // If you still want a helper, keep it promise-style:
+ // callback-style helper, same pattern as reviewerRoutes.js
   const q = (sql, params = []) =>
-    new Promise((resolve, reject) => {
-      db.query(sql, params, (err, rows) => {
-        if (err) return reject(err);
-        resolve(rows);
-      });
-    });
+    new Promise((resolve, reject) =>
+      db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
+    );
 
-  // ---- Market helpers: subject compatibility (class/division/sections) ----
+  const dbPromise = db.promise();
+
+  function triggerMarketClearForJournal(journalId) {
+    const id = Number(journalId);
+    if (!Number.isFinite(id) || id <= 0) return;
+
+    // Fire and forget; we don't await this in the HTTP handler
+    runJournalMarketSummary(db, id).catch((err) => {
+      console.error(
+        "[MARKET] background clear for journal %s failed:",
+        id,
+        err
+      );
+    });
+  }
 
   const normStr = (v) => {
     if (v === null || v === undefined) return null;
@@ -102,6 +116,7 @@ export default function journalsRouter(db) {
     }
     next();
   }
+
 
   // --- OJS helpers ---
   const trimBase = (u) => String(u || "").trim().replace(/\/+$/, "");
