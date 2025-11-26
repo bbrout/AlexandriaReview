@@ -24,70 +24,14 @@
  *   journalInMoney: boolean
  * }>}
  */
-export async function runJournalMarketSummary(db, journalId) {
-  // -------------------------------
-  // 1. Determine this journal's segment
-  // -------------------------------
-  let segmentClass = null;
-  let segmentDiv = null;
 
-  // First try its current market ask (if it's already in the market)
-  const [askRowsForJournal] = await db.query(
-    `
-    SELECT class_code, division_code
-    FROM journal_market_asks
-    WHERE journal_id = ?
-    LIMIT 1
-    `,
-    [journalId]
-  );
-
-  if (askRowsForJournal.length > 0) {
-    segmentClass = askRowsForJournal[0].class_code;
-    segmentDiv = askRowsForJournal[0].division_code;
-  } else {
-    // Otherwise, fall back to journal_terms (its "natural" segment)
-    const [termRows] = await db.query(
-      `
-      SELECT class_code, division_code
-      FROM journal_terms
-      WHERE journal_id = ?
-      LIMIT 1
-      `,
-      [journalId]
-    );
-
-    if (termRows.length === 0) {
-      // No classification at all: we can't define a segment.
-      return {
-        ok: true,
-        journalId,
-        segmentClass: null,
-        segmentDiv: null,
-        lowestAsk: null,
-        highestBid: null,
-        journalInMoney: false,
-      };
-    }
-
-    segmentClass = termRows[0].class_code;
-    segmentDiv = termRows[0].division_code;
-  }
-
-  // -------------------------------
-  // 2. CLEARING LOOP (your LABEL1)
-  // -------------------------------
-  // All possible trades for this (class_code, division_code) segment
-  // must be processed before we show the market snapshot.
-
-  // We run this in a simple loop. For now we rely on the fact that
-  // each trade deletes one ask and one bid, so the loop always terminates.
-  /* LABEL1 equivalent */
-  // NOTE: we deliberately do NOT short-circuit on "no ask for this journal"
-  //      because the segment may still have other journals and bids.
+// Internal helper: clear all possible trades in a given segment.
+// segmentClass + segmentDiv are the (class_code, division_code) pair.
+async function clearSegment(db, segmentClass, segmentDiv) {
+  if (!segmentClass || !segmentDiv) return;
 
   while (true) {
-    // Find lowest ask in this segment by percent, then by earliest created_at
+    // Find lowest ask in this segment
     const [lowestAskRows] = await db.query(
       `
       SELECT id, journal_id, percent_to_journal
@@ -99,7 +43,7 @@ export async function runJournalMarketSummary(db, journalId) {
       [segmentClass, segmentDiv]
     );
 
-    // Find highest bid in this segment by percent, then by earliest created_at
+    // Find highest bid in this segment
     const [highestBidRows] = await db.query(
       `
       SELECT id, reviewer_id, percent_to_journal
@@ -112,46 +56,38 @@ export async function runJournalMarketSummary(db, journalId) {
     );
 
     if (lowestAskRows.length === 0 || highestBidRows.length === 0) {
-      // No more possible trades in this segment
+      // no more trades possible
       break;
     }
 
     const lowestAskRow = lowestAskRows[0];
     const highestBidRow = highestBidRows[0];
-
     const lowestAskPct = Number(lowestAskRow.percent_to_journal);
     const highestBidPct = Number(highestBidRow.percent_to_journal);
 
-    // Your rule: if lowest ask <= highest bid, we have a trade.
     if (lowestAskPct <= highestBidPct) {
       const settlementPct = lowestAskPct;
 
-      // Settlement: record the pair into the blacklist/pair table as pending.
-      // Assumes reviewer_journal_blacklist has:
-      //   reviewer_id, journal_id, percent_to_journal, status, created_at
-      // Settlement: record the pair into the blacklist/pair table as pending.
-      // NOTE: this matches your schema exactly:
-      // agreed_percent, proposal_expires_at, created_by, status, created_at
+      // Insert into reviewer_journal_blacklist as pending
       await db.query(
         `
-        INSERT INTO reviewer_journal_blacklist
-          (
-            reviewer_id,
-            journal_id,
-            agreed_percent,
-            status,
-            proposal_expires_at,
-            created_by,
-            status_reason,
-            created_at
-          )
+        INSERT INTO reviewer_journal_blacklist (
+          reviewer_id,
+          journal_id,
+          agreed_percent,
+          status,
+          proposal_expires_at,
+          created_by,
+          status_reason,
+          created_at
+        )
         VALUES (
           ?,                -- reviewer_id
           ?,                -- journal_id
           ?,                -- agreed_percent
           'pending',        -- status
-          DATE_ADD(NOW(), INTERVAL 1 DAY), -- proposal_expires_at (24h deadline)
-          'system',         -- created_by (matching your enum)
+          DATE_ADD(NOW(), INTERVAL 1 DAY), -- proposal_expires_at
+          'system',         -- created_by
           NULL,             -- status_reason
           NOW()             -- created_at
         )
@@ -159,12 +95,11 @@ export async function runJournalMarketSummary(db, journalId) {
         [
           highestBidRow.reviewer_id,
           lowestAskRow.journal_id,
-          lowestAskPct, // settlement percent = lowest ask
+          settlementPct,
         ]
       );
 
-
-      // Remove the ask and bid from the market tables
+      // Remove from order books
       await db.query(
         `DELETE FROM journal_market_asks WHERE id = ?`,
         [lowestAskRow.id]
@@ -174,19 +109,62 @@ export async function runJournalMarketSummary(db, journalId) {
         [highestBidRow.id]
       );
 
-      // GOTO LABEL1: loop continues to see if more trades exist
+      // loop again (LABEL1)
       continue;
     } else {
-      // No crossing; best bid is below best ask. Market is cleared.
+      // best bid below best ask -> cleared
       break;
     }
   }
+}
 
-  // -------------------------------
-  // 3. After clearing, compute snapshot for this segment
-  // -------------------------------
+export async function runJournalMarketSummary(db, journalId) {
+  let segmentClass = null;
+  let segmentDiv = null;
 
-  // Lowest ask now in the segment (if any)
+  // 1. Determine segment
+  const [askRowsForJournal] = await db.query(
+    `
+    SELECT class_code, division_code
+    FROM journal_market_asks
+    WHERE journal_id = ?
+    LIMIT 1
+    `,
+    [journalId]
+  );
+
+  if (askRowsForJournal.length > 0) {
+    segmentClass = askRowsForJournal[0].class_code;
+    segmentDiv   = askRowsForJournal[0].division_code;
+  } else {
+    const [termRows] = await db.query(
+      `
+      SELECT class_code, division_code
+      FROM journal_terms
+      WHERE journal_id = ?
+      LIMIT 1
+      `,
+      [journalId]
+    );
+    if (termRows.length === 0) {
+      return {
+        ok: true,
+        journalId,
+        segmentClass: null,
+        segmentDiv: null,
+        lowestAsk: null,
+        highestBid: null,
+        journalInMoney: false,
+      };
+    }
+    segmentClass = termRows[0].class_code;
+    segmentDiv   = termRows[0].division_code;
+  }
+
+  // 2. Clear trades in this segment
+  await clearSegment(db, segmentClass, segmentDiv);
+
+  // 3. Snapshot after clearing
   const [lowestAskRows2] = await db.query(
     `
     SELECT journal_id, percent_to_journal
@@ -199,7 +177,6 @@ export async function runJournalMarketSummary(db, journalId) {
   );
   const lowestAskRow2 = lowestAskRows2[0] || null;
 
-  // Highest bid now in the segment (if any)
   const [highestBidRows2] = await db.query(
     `
     SELECT reviewer_id, percent_to_journal
@@ -213,15 +190,10 @@ export async function runJournalMarketSummary(db, journalId) {
   const highestBidRow2 = highestBidRows2[0] || null;
 
   const lowestAsk =
-    lowestAskRow2 != null
-      ? Number(lowestAskRow2.percent_to_journal)
-      : null;
+    lowestAskRow2 != null ? Number(lowestAskRow2.percent_to_journal) : null;
   const highestBid =
-    highestBidRow2 != null
-      ? Number(highestBidRow2.percent_to_journal)
-      : null;
+    highestBidRow2 != null ? Number(highestBidRow2.percent_to_journal) : null;
 
-  // "In the money" = this journal is the one with the best ask in this segment
   const journalInMoney =
     !!lowestAskRow2 && lowestAskRow2.journal_id === journalId;
 
@@ -234,4 +206,10 @@ export async function runJournalMarketSummary(db, journalId) {
     highestBid,
     journalInMoney,
   };
+}
+
+// Allow non-journal actors (reviewer side) to clear a whole segment
+export async function clearSegmentForCodes(db, classCode, divisionCode) {
+  if (!classCode || !divisionCode) return;
+  await clearSegment(db, classCode, divisionCode);
 }

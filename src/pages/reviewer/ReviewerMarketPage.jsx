@@ -18,18 +18,81 @@ export default function ReviewerMarketPage() {
   // ---------------- Market + terms state ----------------
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
-  const [inMarket, setInMarket] = useState(false);
-  const [currentBid, setCurrentBid] = useState(null);
   const [withdrawLoading, setWithdrawLoading] = useState(false);
   const [marketError, setMarketError] = useState("");
+
+  const [inMarket, setInMarket] = useState(false);
+  const [marketView, setMarketView] = useState(null);
+  // marketView shape (from backend):
+  // {
+  //   ok: true,
+  //   actorInMarket,
+  //   actorBidPct,
+  //   highestBidPct,
+  //   lowestAskPct,
+  //   actorInTheMoney
+  // }
 
   const [editingBid, setEditingBid] = useState(false);
   const [editPercent, setEditPercent] = useState("");
   const [editError, setEditError] = useState("");
 
-  // Latest reviewer_terms row (to show percent_to_journal)
+  // Latest reviewer_terms row (to show default percent_to_journal and subject)
   const [terms, setTerms] = useState(null);
 
+    
+  // 🔽🔽🔽 ADD THIS BLOCK *AFTER* ALL useState CALLS 🔽🔽🔽
+// ---- Derived values from marketView for display ----
+const actorInMarket   = marketView?.actorInMarket ?? false;
+const actorBidPct     = marketView?.actorBidPct ?? null;
+const highestBidPct   = marketView?.highestBidPct ?? null;
+const lowestAskPct    = marketView?.lowestAskPct ?? null;
+const actorInTheMoney = marketView?.actorInTheMoney ?? false;
+
+// “In the money” for display = you are the leading reviewer in this segment,
+// regardless of whether your bid crosses the best ask yet.
+const inMoneyForDisplay = actorInMarket && actorInTheMoney;
+
+  // -------------------------------------------------------
+  // Helper: refresh market view from /api/reviewer/market/view
+  // -------------------------------------------------------
+  async function refreshMarketView() {
+    setStatusMsg("");
+    setMarketError("");
+    try {
+      const res = await apiJson("/api/reviewer/market/view", {
+        method: "GET",
+        credentials: "include",
+      });
+      const resJson = res?.json || {};
+
+      if (DEBUG) {
+        console.log("[ReviewerMarket] /reviewer/market/view:", resJson);
+      }
+
+      if (res.ok && resJson.ok) {
+        setMarketView(resJson);
+        setInMarket(!!resJson.actorInMarket);
+      } else if (resJson.error === "unauthorized") {
+        setStatusMsg("unauthorized");
+        setInMarket(false);
+        setMarketView(null);
+      } else {
+        setStatusMsg("Failed to load market status.");
+        setInMarket(false);
+        setMarketView(null);
+      }
+    } catch (err) {
+      console.error("refreshMarketView error", err);
+      setStatusMsg("Failed to load market status.");
+      setInMarket(false);
+      setMarketView(null);
+    }
+  }
+
+  // -------------------------------------------------------
+  // Withdraw from market (DELETE)
+  // -------------------------------------------------------
   const handleWithdrawFromMarket = async () => {
     try {
       setWithdrawLoading(true);
@@ -38,18 +101,21 @@ export default function ReviewerMarketPage() {
 
       const res = await apiJson("/api/reviewer/market/bid", {
         method: "DELETE",
+        credentials: "include",
       });
 
-      if (!res.ok) {
-        throw new Error(res.message || res.error || "Failed to withdraw");
+      const resJson = res?.json || {};
+
+      if (!res.ok || !resJson.ok) {
+        throw new Error(resJson.message || resJson.error || "Failed to withdraw");
       }
 
-      // Update UI: reviewer is no longer in the market
-      setInMarket(false);
-      setCurrentBid(null);
       setStatusMsg(
-        res.message || "You have been withdrawn from the reviewer market."
+        resJson.message || "You have been withdrawn from the reviewer market."
       );
+
+      // Refresh view so actorInMarket, highestBidPct, lowestAskPct update
+      await refreshMarketView();
     } catch (err) {
       console.error("Withdraw failed:", err);
       setMarketError(err.message || "Could not withdraw from market.");
@@ -58,16 +124,23 @@ export default function ReviewerMarketPage() {
     }
   };
 
+  // -------------------------------------------------------
+  // Editing bid percent (PUT)
+  // -------------------------------------------------------
   function startEditBid() {
-    if (!inMarket || !currentBid) return;
-    const pct =
-      currentBid.percent_to_journal != null
-        ? String(currentBid.percent_to_journal)
+    if (!inMarket) return;
+
+    const currentPct =
+      marketView && marketView.actorBidPct != null
+        ? String(marketView.actorBidPct)
+        : terms && terms.percent_to_journal != null
+        ? String(terms.percent_to_journal)
         : "";
-    setEditPercent(pct);
+
+    setEditPercent(currentPct);
     setEditError("");
     setStatusMsg("");
-    setEditingBid(true); 
+    setEditingBid(true);
   }
 
   function cancelEditBid() {
@@ -94,15 +167,15 @@ export default function ReviewerMarketPage() {
       });
 
       const resJson = res?.json || {};
+
       if (res.ok && resJson.ok) {
-        // Update local bid
-        setCurrentBid((prev) =>
-          prev ? { ...prev, percent_to_journal: pct } : prev
-        );
         setStatusMsg(
           `Your journal market bid has been updated to ${pct}% to journals.`
         );
         setEditingBid(false);
+
+        // Refresh view so actorBidPct, highestBidPct, lowestAskPct update
+        await refreshMarketView();
       } else {
         setEditError(
           resJson.error === "no_market_bid_for_reviewer"
@@ -118,7 +191,6 @@ export default function ReviewerMarketPage() {
     }
   }
 
-
   // -------------------------------------------------------
   // 1. Guard: wallet + reviewer record + ORCID + terms
   // -------------------------------------------------------
@@ -132,9 +204,7 @@ export default function ReviewerMarketPage() {
         setErrorMsg("");
 
         // 1) Wallet from sessionStorage
-        const storedWallet = (
-          sessionStorage.getItem("wallet") || ""
-        )
+        const storedWallet = (sessionStorage.getItem("wallet") || "")
           .trim()
           .toLowerCase();
 
@@ -163,8 +233,7 @@ export default function ReviewerMarketPage() {
 
         const chkJson = chk?.json || {};
         const exists = !!chkJson.exists;
-        const orcidId =
-          chkJson.orcidId || chkJson.orcid_id || null;
+        const orcidId = chkJson.orcidId || chkJson.orcid_id || null;
 
         if (!chk.ok || !exists || !orcidId) {
           if (cancelled) return;
@@ -177,13 +246,10 @@ export default function ReviewerMarketPage() {
         }
 
         // 3) Fetch numeric reviewerId via /api/reviewer/profile/:wallet
-        const prof = await apiJson(
-          `/api/reviewer/profile/${storedWallet}`,
-          {
-            method: "GET",
-            credentials: "include",
-          }
-        );
+        const prof = await apiJson(`/api/reviewer/profile/${storedWallet}`, {
+          method: "GET",
+          credentials: "include",
+        });
 
         if (DEBUG) {
           console.log("[ReviewerMarket] profile response:", prof);
@@ -227,7 +293,6 @@ export default function ReviewerMarketPage() {
 
         const tJson = tRes?.json || {};
 
-        // backend: { ok: true, terms: null } when none exist
         if (!tRes.ok || !tJson.ok) {
           if (cancelled) return;
           setErrorKind("server");
@@ -271,55 +336,33 @@ export default function ReviewerMarketPage() {
   }, [DEBUG]);
 
   // -------------------------------------------------------
-  // 2. Load current market status once guard passes
+  // 2. Load current market view once guard passes
   // -------------------------------------------------------
   useEffect(() => {
     if (phase !== "ready") return;
     let cancelled = false;
 
-    async function loadMarketStatus() {
+    (async () => {
       setLoading(true);
-      setStatusMsg("");
-
       try {
-        const res = await apiJson("/api/reviewer/market/bid", {
-          method: "GET",
-          credentials: "include",
-        });
-
-        if (cancelled) return;
-
-        const resJson = res?.json || {};
-
-        if (res.ok && resJson.ok) {
-          setInMarket(!!resJson.inMarket);
-          setCurrentBid(resJson.bid || null);
-        } else if (resJson.error === "unauthorized") {
-          setStatusMsg("unauthorized");
-        } else {
-          setStatusMsg("Failed to load market status.");
-        }
-      } catch (err) {
-        if (cancelled) return;
-        console.error("loadMarketStatus error", err);
-        setStatusMsg("Failed to load market status.");
+        await refreshMarketView();
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }
-
-    loadMarketStatus();
+    })();
 
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
   // -------------------------------------------------------
-  // 3. Publish current reviewer_terms into reviewer_market_bids
+  // 3. Publish current reviewer_terms into reviewer_market_bids (POST)
   // -------------------------------------------------------
   async function handleEnterMarket() {
     setStatusMsg("");
+    setMarketError("");
     setLoading(true);
     try {
       const res = await apiJson("/api/reviewer/market/bid", {
@@ -333,17 +376,9 @@ export default function ReviewerMarketPage() {
         setStatusMsg(
           "Your reviewer terms have been published to the journal market."
         );
-        setInMarket(true);
 
-        // Refresh bid view
-        const refreshed = await apiJson("/api/reviewer/market/bid", {
-          method: "GET",
-          credentials: "include",
-        });
-        const rJson = refreshed?.json || {};
-        if (refreshed.ok && rJson.ok) {
-          setCurrentBid(rJson.bid || null);
-        }
+        // Refresh view so actorInMarket, actorBidPct, etc. update
+        await refreshMarketView();
       } else if (resJson.error === "no_terms_found") {
         setStatusMsg(
           "You have no reviewer terms yet. Please set your reviewer terms on the Reviewer Dashboard first."
@@ -405,7 +440,7 @@ export default function ReviewerMarketPage() {
           {errorKind === "noTerms" && (
             <button
               className="mt-4 px-4 py-2 rounded bg-blue-600 text-white"
-              onClick={() => nav("/reviewer/dashboard")}
+              onClick={() => nav("/reviewer-dashboard")}
             >
               Go to Reviewer Dashboard
             </button>
@@ -427,6 +462,7 @@ export default function ReviewerMarketPage() {
   // -------------------------------------------------------
   // 5. Normal page (phase === "ready")
   // -------------------------------------------------------
+
   return (
     <div className="min-h-screen flex flex-col items-center justify-start p-6">
       <div className="w-full max-w-2xl space-y-4">
@@ -441,9 +477,7 @@ export default function ReviewerMarketPage() {
         </div>
 
         {reviewerId && (
-          <p className="text-xs text-gray-500">
-            Reviewer ID: {reviewerId}
-          </p>
+          <p className="text-xs text-gray-500">Reviewer ID: {reviewerId}</p>
         )}
 
         {terms && (
@@ -452,6 +486,15 @@ export default function ReviewerMarketPage() {
             {terms.percent_to_journal != null
               ? `${String(terms.percent_to_journal)}% to journal`
               : "no percent_to_journal set yet"}
+            {terms.class_code && terms.division_code && (
+              <>
+                {" "}
+                in{" "}
+                <span className="font-mono">
+                  {terms.class_code} / {terms.division_code}
+                </span>
+              </>
+            )}
           </div>
         )}
 
@@ -463,6 +506,10 @@ export default function ReviewerMarketPage() {
             <div>
               <strong>reviewerId:</strong> {reviewerId ?? "(null)"}
             </div>
+            <div>
+              <strong>inMarket (view):</strong>{" "}
+              {String(inMarket)}{" "}
+            </div>
           </div>
         )}
 
@@ -473,36 +520,73 @@ export default function ReviewerMarketPage() {
               : statusMsg}
           </div>
         )}
-       
+
         {marketError && (
-          <div className="text-sm mt-2 text-red-700">
-            {marketError}
-          </div>
+          <div className="text-sm mt-2 text-red-700">{marketError}</div>
         )}
 
         <section className="mt-4 border rounded-lg p-4 space-y-3">
           <h2 className="text-lg font-semibold">Journal Market</h2>
           <p className="text-sm text-gray-600">
-            This market matches your reviewer terms against journals that are
-            willing to share a percentage of the author’s fee.
+            This market matches your reviewer terms against journals that are asking
+            for a percentage share of the author’s fee.
           </p>
 
-          {inMarket && currentBid && (
-            <div className="text-sm border rounded p-3 bg-gray-50">
+          {inMarket && (
+            <div className="text-sm border rounded p-3 bg-gray-50 space-y-1">
               <div>
                 Currently in market for:{" "}
-                <strong>
-                  {currentBid.class_code} / {currentBid.division_code}
-                </strong>
+                {terms && terms.class_code && terms.division_code ? (
+                  <strong>
+                    {terms.class_code} / {terms.division_code}
+                  </strong>
+                ) : (
+                  <span className="italic">classification not set</span>
+                )}
               </div>
               <div>
-                Percent to journal:{" "}
-                {String(currentBid.percent_to_journal)}%
+                Your current bid:{" "}
+                {actorBidPct != null ? `${actorBidPct}% to journal` : "—"}
               </div>
-              {currentBid.max_gas_price_gwei != null && (
+              {terms && terms.max_gas_price_gwei != null && (
                 <div>
                   Max gas price:{" "}
-                    {String(currentBid.max_gas_price_gwei)} gwei
+                  {String(terms.max_gas_price_gwei)} gwei
+                </div>
+              )}
+            </div>
+          )}
+
+          {marketView && (
+            <div className="text-sm border rounded p-3 bg-slate-50 space-y-1">
+              <div>
+                <strong>Market overview (your subject segment)</strong>
+              </div>
+              <div>
+                Lowest journal ask in this segment:{" "}
+                {lowestAskPct != null
+                  ? `${lowestAskPct}% to journal`
+                  : "no asks in this segment"}
+              </div>
+              <div>
+                Highest reviewer bid in this segment:{" "}
+                {highestBidPct != null
+                  ? `${highestBidPct}% to journal`
+                  : "no bids in this segment"}
+              </div>
+              <div>
+                Your position:{" "}
+                {!actorInMarket
+                  ? "not currently in the market"
+                  : inMoneyForDisplay
+                  ? "you are currently in the money in this segment"
+                  : "you are currently out of the money"}
+              </div>
+
+              {lowestAskPct != null && (
+                <div className="text-xs text-gray-600">
+                  Current spread: highest reviewer bid{" "}
+                  {highestBidPct ?? "—"}% vs lowest journal ask {lowestAskPct}%.
                 </div>
               )}
             </div>
@@ -513,18 +597,18 @@ export default function ReviewerMarketPage() {
               className="px-4 py-2 rounded bg-blue-600 text-white disabled:opacity-50"
               onClick={() => {
                 if (inMarket) {
-                 startEditBid();
-              } else {
-                 handleEnterMarket();
-              }
-            }}
-            disabled={loading}
+                  startEditBid();
+                } else {
+                  handleEnterMarket();
+                }
+              }}
+              disabled={loading}
             >
               {loading
                 ? "Working…"
                 : inMarket
                 ? "Update journal market bid"
-                : "Enter / Update journal market bid"}
+                : "Enter bid into  journal market"}
             </button>
 
             <button
@@ -535,22 +619,16 @@ export default function ReviewerMarketPage() {
             >
               {withdrawLoading ? "Withdrawing…" : "Take me out of the market"}
             </button>
-
-            <button
-              type="button"
-              disabled
-              className="px-4 py-2 rounded border text-sm opacity-60 cursor-not-allowed"
-            >
-              View journal market (coming soon)
-            </button>
           </div>
 
           {editingBid && (
             <div className="mt-4 border rounded-lg p-4 bg-gray-50 space-y-3">
-              <h3 className="text-sm font-semibold">Update your journal market bid</h3>
+              <h3 className="text-sm font-semibold">
+                Update your journal market bid
+              </h3>
               <p className="text-xs text-gray-600">
-                Adjust the percentage of the author’s fee that you are willing to share
-                with journals.
+                Adjust the percentage of the author’s fee that you are willing
+                to share with journals.
               </p>
               <div className="flex items-center gap-2">
                 <label className="text-sm">
@@ -580,16 +658,15 @@ export default function ReviewerMarketPage() {
                   {loading ? "Saving…" : "Save changes"}
                 </button>
                 <button
-                   type="button"
-                   className="px-3 py-1 rounded border text-sm"
-                   onClick={cancelEditBid}
+                  type="button"
+                  className="px-3 py-1 rounded border text-sm"
+                  onClick={cancelEditBid}
                 >
                   Cancel
                 </button>
               </div>
             </div>
           )}
-
         </section>
       </div>
     </div>

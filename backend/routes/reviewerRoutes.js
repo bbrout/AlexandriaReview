@@ -2,6 +2,7 @@
 import express from "express";
 import crypto from "crypto";
 import fetch from "node-fetch"; // Node ≤18; for Node 18+ you can use global fetch
+import { clearSegmentForCodes } from "../lib/marketCore.js";
 
 const isEth = (w) => /^0x[0-9a-fA-F]{40}$/.test(String(w || "").trim());
 const normAddr = (w) => String(w || "").trim().toLowerCase();
@@ -16,6 +17,8 @@ export default function reviewerRouter(db) {
   const ORCID_CLIENT_SECRET = process.env.ORCID_CLIENT_SECRET || "";
   const ORCID_AUTH_URL      = process.env.ORCID_AUTH_URL || "https://orcid.org/oauth/authorize";
   const ORCID_TOKEN_URL     = process.env.ORCID_TOKEN_URL || "https://orcid.org/oauth/token";
+
+  const dbp = db.promise();  // promise-style for marketCore
 
   // IMPORTANT: default to the **frontend** callback you registered with ORCID
   const REVIEWER_REDIRECT =
@@ -678,6 +681,9 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
         ]
       );
 
+      // 🔁 NEW: clear this classification segment after posting bid
+      await clearSegmentForCodes(dbp, t.class_code, t.division_code);
+
       return res.json({ ok: true });
     } catch (e) {
       console.error("POST /reviewer/market/bid error:", e);
@@ -715,42 +721,95 @@ router.put("/reviewer/market/bid", requireReviewer, async (req, res) => {
       });
     }
 
+    // 🔁 NEW: find this bid’s segment and clear it
+    const segRows = await q(
+      `
+      SELECT class_code, division_code
+      FROM reviewer_market_bids
+      WHERE reviewer_id = ?
+      LIMIT 1
+      `,
+      [reviewerId]
+    );
+
+    if (segRows[0]) {
+      await clearSegmentForCodes(
+        dbp,
+        segRows[0].class_code,
+        segRows[0].division_code
+      );
+    }
+
     return res.json({
       ok: true,
       percent_to_journal: pct,
     });
+
   } catch (e) {
     console.error("PUT /reviewer/market/bid error:", e);
     return res.status(500).json({ ok: false, error: "server_error" });
   }
+});  // <---- closes router.put()
+
+
+// --- DELETE /api/reviewer/market/bid --------------------------------------
+// Withdraw reviewer from market and clear the affected segment
+router.delete("/reviewer/market/bid", requireReviewer, async (req, res) => {
+  try {
+    const reviewerId = req.reviewerId;
+    if (!reviewerId) {
+      return res.status(401).json({ ok: false, error: "unauthorized" });
+    }
+
+    // First, capture this bid's segment (if any) before deleting it
+    const segRows = await q(
+      `
+      SELECT class_code, division_code
+      FROM reviewer_market_bids
+      WHERE reviewer_id = ?
+      LIMIT 1
+      `,
+      [reviewerId]
+    );
+
+    if (!segRows.length) {
+      // No active bid to delete
+      return res.status(404).json({
+        ok: false,
+        message: "No active reviewer market bid found to delete",
+      });
+    }
+
+    const seg = segRows[0];
+
+    // Now delete the bid
+    const result = await q(
+      "DELETE FROM reviewer_market_bids WHERE reviewer_id = ?",
+      [reviewerId]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({
+        ok: false,
+        message: "No active reviewer market bid found to delete",
+      });
+    }
+
+    // 🔁 NEW: clear the affected segment after the change
+    if (seg.class_code && seg.division_code) {
+      await clearSegmentForCodes(dbp, seg.class_code, seg.division_code);
+    }
+
+    return res.json({
+      ok: true,
+      message: "You have been withdrawn from the reviewer market.",
+    });
+  } catch (e) {
+    console.error("DELETE /reviewer/market/bid error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
 });
 
- // NEW: withdraw reviewer from market
-  router.delete("/reviewer/market/bid", requireReviewerSession, (req, res) => {
-    const reviewerId = req.session.reviewerId;
-    db.query(
-      "DELETE FROM reviewer_market_bids WHERE reviewer_id = ?",
-      [reviewerId],
-      (err, result) => {
-        if (err) {
-          console.error("Error deleting reviewer market bid:", err);
-          return res
-            .status(500)
-            .json({ ok: false, error: "db_error_deleting_market_bid" });
-        }
-        if (!result.affectedRows) {
-          return res.status(404).json({
-            ok: false,
-            message: "No active reviewer market bid found to delete",
-          });
-        }
-        return res.json({
-          ok: true,
-          message: "You have been withdrawn from the reviewer market.",
-        });
-      }
-    );
-  });
 
   // GET /api/reviewer/market/view
   // Returns blind market view from the reviewer's perspective:

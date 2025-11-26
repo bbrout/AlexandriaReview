@@ -779,6 +779,9 @@ router.delete('/:id', requireLibrary, (req, res) => {
         ]
       );
 
+      // 🔁 NEW: clear market for this journal’s segment in the background
+      triggerMarketClearForJournal(journalId);
+
       return res.json({ ok: true });
     } catch (e) {
       console.error("POST /journals/:journalId/market/ask error:", e);
@@ -816,6 +819,9 @@ router.delete('/:id', requireLibrary, (req, res) => {
         });
       }
 
+      // 🔁 NEW: after a successful update, clear this journal’s segment
+      triggerMarketClearForJournal(journalId);
+
       return res.json({ ok: true, percent_to_journal: pct });
     } catch (e) {
       console.error("PUT /journals/:journalId/market/ask error:", e);
@@ -843,6 +849,9 @@ router.delete('/:id', requireLibrary, (req, res) => {
           message: "No active market ask found to delete.",
         });
       }
+
+      // 🔁 NEW: after a successful delete, clear this journal’s segment
+      triggerMarketClearForJournal(journalId);
 
       return res.json({
         ok: true,
