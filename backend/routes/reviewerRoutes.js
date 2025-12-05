@@ -11,7 +11,9 @@ const nicknameOK = (s) => {
   return v.length >= 2 && v.length <= 32 && /^[a-zA-Z0-9._-]+$/.test(v);
 };
 
-export default function reviewerRouter(db) {
+export default function reviewerRouter(db, deps = {}) {
+  const { sendMail, BASE_URL } = deps;
+
   // ---- ORCID config (read after dotenv has run in server.js) ----
   const ORCID_CLIENT_ID     = process.env.ORCID_CLIENT_ID || "";
   const ORCID_CLIENT_SECRET = process.env.ORCID_CLIENT_SECRET || "";
@@ -103,6 +105,31 @@ export default function reviewerRouter(db) {
     req.reviewerId = rid;
     next();
   }
+
+// --- Helper: load proposal row for this reviewer ---------------------------------
+async function loadProposalForReviewer(proposalId, reviewerId) {
+  const rows = await q(
+    `
+    SELECT
+      id,
+      reviewer_id,
+      journal_id,
+      agreed_percent,
+      status,
+      status_reason,
+      created_at,
+      proposal_expires_at
+    FROM reviewer_journal_blacklist
+    WHERE id = ? AND reviewer_id = ?
+    LIMIT 1
+    `,
+    [proposalId, reviewerId]
+  );
+  return rows[0] || null;
+}
+
+
+
 
   // --- GET /api/check-reviewer/:wallet --------------------------------------
   router.get("/check-reviewer/:wallet", async (req, res) => {
@@ -999,6 +1026,218 @@ router.get("/market-status", async (req, res) => {
   }
 });
 
+// --- POST /api/reviewer/proposals/:id/accept ------------------------------------
+router.post(
+  "/reviewer/proposals/:id/accept",
+  requireReviewer,
+  async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      if (!reviewerId) {
+        return res.status(401).json({ ok: false, error: "unauthorized" });
+      }
+
+      const proposalId = Number(req.params.id || 0);
+      if (!Number.isFinite(proposalId) || proposalId <= 0) {
+        return res.status(400).json({ ok: false, error: "invalid_proposal_id" });
+      }
+
+      const row = await loadProposalForReviewer(proposalId, reviewerId);
+      if (!row) {
+        return res.status(404).json({ ok: false, error: "proposal_not_found" });
+      }
+
+      const { status, status_reason } = row;
+
+      // Safety: if already active or blacklisted, no further change.
+      if (status === "active") {
+        return res.json({
+          ok: true,
+          status,
+          status_reason,
+          message: "This contract is already active.",
+        });
+      }
+      if (status === "blacklisted") {
+        return res.json({
+          ok: true,
+          status,
+          status_reason,
+          message:
+            "This proposal has already been rejected/blacklisted. Your acceptance cannot change it.",
+        });
+      }
+
+      // Transitions
+      if (status === "pending") {
+        // First vote: Reviewer accepts
+        await q(
+          `
+          UPDATE reviewer_journal_blacklist
+          SET status = 'R_accept'
+          WHERE id = ?
+          `,
+          [proposalId]
+        );
+        // TODO: send email to journal: "Reviewer accepted, waiting on you."
+        return res.json({
+          ok: true,
+          status: "R_accept",
+          status_reason,
+          message: "You have accepted. Waiting for the journal to decide.",
+        });
+      }
+
+      if (status === "J_accept") {
+        // Second vote: Journal already accepted, so this completes the trade
+        await q(
+          `
+          UPDATE reviewer_journal_blacklist
+          SET status = 'active', status_reason = ''
+          WHERE id = ?
+          `,
+          [proposalId]
+        );
+        // TODO: send email to both parties: "Contract is now active."
+        return res.json({
+          ok: true,
+          status: "active",
+          status_reason: "",
+          message: "Both sides have accepted. The contract is now active.",
+        });
+      }
+
+      if (status === "R_accept") {
+        // Already accepted by reviewer
+        return res.json({
+          ok: true,
+          status,
+          status_reason,
+          message: "You have already accepted this proposal.",
+        });
+      }
+
+      // Any other unexpected status: just echo
+      return res.json({
+        ok: true,
+        status,
+        status_reason,
+        message: "No state change for this proposal.",
+      });
+    } catch (err) {
+      console.error("POST /reviewer/proposals/:id/accept error:", err);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  }
+);
+// --- POST /api/reviewer/proposals/:id/reject ------------------------------------
+router.post(
+  "/reviewer/proposals/:id/reject",
+  requireReviewer,
+  async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      if (!reviewerId) {
+        return res.status(401).json({ ok: false, error: "unauthorized" });
+      }
+
+      const proposalId = Number(req.params.id || 0);
+      if (!Number.isFinite(proposalId) || proposalId <= 0) {
+        return res.status(400).json({ ok: false, error: "invalid_proposal_id" });
+      }
+
+      const row = await loadProposalForReviewer(proposalId, reviewerId);
+      if (!row) {
+        return res.status(404).json({ ok: false, error: "proposal_not_found" });
+      }
+
+      const { status, status_reason } = row;
+
+      // If already active, we don't let them "retro-reject"
+      if (status === "active") {
+        return res.json({
+          ok: true,
+          status,
+          status_reason,
+          message:
+            "This contract is already active. Rejection is no longer possible.",
+        });
+      }
+
+      if (status === "blacklisted") {
+        return res.json({
+          ok: true,
+          status,
+          status_reason,
+          message: "This proposal is already blacklisted.",
+        });
+      }
+
+      if (status === "pending") {
+        // Simple: reviewer kills it first
+        await q(
+          `
+          UPDATE reviewer_journal_blacklist
+          SET status = 'blacklisted', status_reason = 'R_rejected'
+          WHERE id = ?
+          `,
+          [proposalId]
+        );
+        // TODO: send email to journal: "Reviewer has rejected the proposal."
+        return res.json({
+          ok: true,
+          status: "blacklisted",
+          status_reason: "R_rejected",
+          message: "You have rejected this proposal. The pair is now blacklisted.",
+        });
+      }
+
+      if (status === "J_accept") {
+        // Journal already accepted; now reviewer rejects → both
+        await q(
+          `
+          UPDATE reviewer_journal_blacklist
+          SET status = 'blacklisted',
+              status_reason = 'both'
+          WHERE id = ?
+          `,
+          [proposalId]
+        );
+        // TODO: send email to both sides: "Proposal rejected after journal accepted."
+        return res.json({
+          ok: true,
+          status: "blacklisted",
+          status_reason: "both",
+          message:
+            "You have rejected this proposal after the journal accepted. The pair is now blacklisted.",
+        });
+      }
+
+      if (status === "R_accept") {
+        // They accepted before; now attempt to reject.
+        // Per our agreement: once accepted, we do not allow a “flip”.
+        return res.json({
+          ok: true,
+          status,
+          status_reason,
+          message:
+            "You have already accepted this proposal. It cannot be rejected now.",
+        });
+      }
+
+      // Anything else: no change
+      return res.json({
+        ok: true,
+        status,
+        status_reason,
+        message: "No state change for this proposal.",
+      });
+    } catch (err) {
+      console.error("POST /reviewer/proposals/:id/reject error:", err);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  }
+);
 
 
 

@@ -30,8 +30,13 @@ function requireLibrary(req, res, next) {
   next();
 }
 
-export default function journalsRouter(db) {
+export default function journalsRouter(db, deps = {}) {
+
+  const { sendMail, BASE_URL } = deps;
   const router = express.Router();
+
+  // Promise-based pool for code that expects mysql2/promise
+  const dbPromise = db.promise();
 
   // If you still want a helper, keep it promise-style:
  // callback-style helper, same pattern as reviewerRoutes.js
@@ -40,20 +45,23 @@ export default function journalsRouter(db) {
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
 
-  const dbPromise = db.promise();
-
   function triggerMarketClearForJournal(journalId) {
-    const id = Number(journalId);
-    if (!Number.isFinite(id) || id <= 0) return;
-
-    // Fire and forget; we don't await this in the HTTP handler
-    runJournalMarketSummary(db, id).catch((err) => {
-      console.error(
-        "[MARKET] background clear for journal %s failed:",
-        id,
-        err
-      );
-    });
+    runJournalMarketSummary(db, journalId, { sendMail, BASE_URL })
+      .then((summary) => {
+        if (summary && summary.ok) {
+          console.log(
+            `[MARKET] background clear for journal ${journalId} done; ` +
+              `segment=${summary.segmentClass}/${summary.segmentDiv}, ` +
+              `lowestAsk=${summary.lowestAsk}, highestBid=${summary.highestBid}`
+          );
+        }
+      })
+      .catch((err) => {
+        console.error(
+          `[MARKET] background clear for journal ${journalId} failed:`,
+          err
+        );
+      });
   }
 
   const normStr = (v) => {
@@ -200,6 +208,34 @@ async function verifyOJS({ baseUrl, token, declaredAuth = 'bearer', timeoutMs = 
 
   return { ok: true, detectedAuthMethod: detected, sections: normSections, issues: normIssues };
 }
+
+  // ---- Helper: load a reviewer–journal proposal for this journal ----
+  async function loadProposalForJournal(proposalId, journalId) {
+    const rows = await q(
+      `
+      SELECT
+        id,
+        reviewer_id,
+        journal_id,
+        agreed_percent,
+        status,
+        status_reason,
+        proposal_expires_at,
+        created_by,
+        created_at,
+        updated_at
+      FROM reviewer_journal_blacklist
+      WHERE id = ?
+        AND journal_id = ?
+      LIMIT 1
+      `,
+      [proposalId, journalId]
+    );
+    return rows[0] || null;
+  }
+
+
+
 
   // List journals for the logged-in library
   router.get('/', requireLibrary, (req, res) => {
@@ -1159,6 +1195,207 @@ router.get('/api/journals/:journalId/market/status', async (req, res) => {
     }
   });
 
+  // POST /api/journals/:journalId/market/proposals/:proposalId/accept
+  // Journal decides to accept a pending proposal.
+  router.post(
+    "/:journalId/market/proposals/:proposalId/accept",
+    requireLibrarySession,
+    async (req, res) => {
+      try {
+        const journalId = Number(req.params.journalId || 0);
+        const proposalId = Number(req.params.proposalId || 0);
+
+        if (!journalId || !proposalId) {
+          return res.status(400).json({ ok: false, error: "invalid_ids" });
+        }
+
+        const proposal = await loadProposalForJournal(proposalId, journalId);
+        if (!proposal) {
+          return res
+            .status(404)
+            .json({ ok: false, error: "proposal_not_found" });
+        }
+
+        const currentStatus = proposal.status;
+
+        // Once blacklisted or active, nothing more can happen.
+        if (currentStatus === "blacklisted" || currentStatus === "active") {
+          return res.status(409).json({
+            ok: false,
+            error: "proposal_already_final",
+            status: currentStatus,
+            status_reason: proposal.status_reason || null,
+          });
+        }
+
+        // Journal accepts
+        if (currentStatus === "pending") {
+          // First vote: journal accepts, reviewer has not yet accepted.
+          await q(
+            `
+            UPDATE reviewer_journal_blacklist
+            SET status = 'J_accepted',
+                updated_at = NOW()
+            WHERE id = ?
+            `,
+            [proposalId]
+          );
+
+          // TODO: send email to reviewer:
+          //  "Journal has accepted; proposal is pending your decision."
+          console.log(
+            "[MAIL:journal_accept_pending] Would notify reviewer",
+            proposal.reviewer_id,
+            "for proposal",
+            proposalId
+          );
+
+          return res.json({ ok: true, status: "J_accepted" });
+        }
+
+        if (currentStatus === "R_accepted") {
+          // Second vote: reviewer already accepted, now journal accepts → trade active.
+          await q(
+            `
+            UPDATE reviewer_journal_blacklist
+            SET status = 'active',
+                updated_at = NOW()
+            WHERE id = ?
+            `,
+            [proposalId]
+          );
+
+          // TODO: send email to *both* parties:
+          //  "Your Alexandria Review contract is now active."
+          console.log(
+            "[MAIL:journal_accept_complete] Would notify reviewer",
+            proposal.reviewer_id,
+            "and journal",
+            proposal.journal_id,
+            "for proposal",
+            proposalId
+          );
+
+          return res.json({ ok: true, status: "active" });
+        }
+
+        if (currentStatus === "J_accepted") {
+          // Journal already accepted; nothing more to do.
+          return res.json({ ok: true, status: "J_accepted" });
+        }
+
+        // Any other status (should not happen if we keep the state machine tight)
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_status_for_accept",
+          status: currentStatus,
+        });
+      } catch (err) {
+        console.error(
+          "POST /journals/:journalId/market/proposals/:proposalId/accept error:",
+          err
+        );
+        return res.status(500).json({ ok: false, error: "server_error" });
+      }
+    }
+  );
+  // POST /api/journals/:journalId/market/proposals/:proposalId/reject
+  // Journal rejects the proposal.
+  router.post(
+    "/:journalId/market/proposals/:proposalId/reject",
+    requireLibrarySession,
+    async (req, res) => {
+      try {
+        const journalId = Number(req.params.journalId || 0);
+        const proposalId = Number(req.params.proposalId || 0);
+
+        if (!journalId || !proposalId) {
+          return res.status(400).json({ ok: false, error: "invalid_ids" });
+        }
+
+        const proposal = await loadProposalForJournal(proposalId, journalId);
+        if (!proposal) {
+          return res
+            .status(404)
+            .json({ ok: false, error: "proposal_not_found" });
+        }
+
+        const currentStatus = proposal.status;
+        const currentReason = proposal.status_reason || null;
+
+        // If already final, we don't mutate again.
+        if (currentStatus === "blacklisted" || currentStatus === "active") {
+          return res.status(409).json({
+            ok: false,
+            error: "proposal_already_final",
+            status: currentStatus,
+            status_reason: currentReason,
+          });
+        }
+
+        let newStatus = currentStatus;
+        let newReason = currentReason;
+
+        if (currentStatus === "pending") {
+          // First vote is rejection from journal → blacklist, blame = J_rejected.
+          newStatus = "blacklisted";
+          newReason = "J_rejected";
+        } else if (currentStatus === "R_accepted") {
+          // Reviewer previously accepted, now journal rejects → blacklist.
+          // We keep the blame as "both" to reflect the conflict.
+          newStatus = "blacklisted";
+          newReason = "both";
+        } else if (currentStatus === "J_accepted") {
+          // Journal previously accepted then rejects – treat as blacklist J_rejected.
+          newStatus = "blacklisted";
+          newReason = "J_rejected";
+        } else {
+          // Any other strange state
+          return res.status(400).json({
+            ok: false,
+            error: "invalid_status_for_reject",
+            status: currentStatus,
+          });
+        }
+
+        await q(
+          `
+          UPDATE reviewer_journal_blacklist
+          SET status = ?,
+              status_reason = ?,
+              updated_at = NOW()
+          WHERE id = ?
+          `,
+          [newStatus, newReason, proposalId]
+        );
+
+        // TODO: send email to reviewer:
+        //  "The journal has rejected the proposal; you are now mutually blacklisted."
+        console.log(
+          "[MAIL:journal_reject] Would notify reviewer",
+          proposal.reviewer_id,
+          "for proposal",
+          proposalId,
+          "status=",
+          newStatus,
+          "reason=",
+          newReason
+        );
+
+        return res.json({
+          ok: true,
+          status: newStatus,
+          status_reason: newReason,
+        });
+      } catch (err) {
+        console.error(
+          "POST /journals/:journalId/market/proposals/:proposalId/reject error:",
+          err
+        );
+        return res.status(500).json({ ok: false, error: "server_error" });
+      }
+    }
+  );
 
 
   return router;

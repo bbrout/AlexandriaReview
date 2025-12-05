@@ -1,0 +1,546 @@
+// backend/routes/proposalRoutes.js
+import express from "express";
+
+/**
+ * Endpoints for proposal accept/reject by token.
+ *
+ * Mounted in server.js as:
+ *   app.use("/api/proposals", proposalRoutes(db, { sendMail, BASE_URL }));
+ */
+export default function proposalRoutes(dbPool, deps = {}) {
+  const router = express.Router();
+  const db = dbPool.promise();
+  const { sendMail } = deps;
+
+  const q = (sql, params = []) =>
+    db.query(sql, params).then(([rows]) => rows);
+
+  // --- Helper: fetch proposal by a specific token column --------------------
+  async function findProposalByToken(column, token) {
+    if (!token) return null;
+    const rows = await q(
+      `
+      SELECT *
+      FROM reviewer_journal_blacklist
+      WHERE ${column} = ?
+      LIMIT 1
+      `,
+      [token]
+    );
+    return rows[0] || null;
+  }
+
+  // --- Helper: load reviewer and journal info ------------------------------
+  async function loadReviewerAndJournal(proposal) {
+    const [revRows] = await db.query(
+      `
+      SELECT id, display_name AS name, email
+      FROM reviewers
+      WHERE id = ?
+      LIMIT 1
+      `,
+      [proposal.reviewer_id]
+    );
+    const reviewer = revRows[0] || {};
+
+    const [jourRows] = await db.query(
+      `
+      SELECT id, name AS journalName, home_url AS journalUrl, contact_email
+      FROM journals
+      WHERE id = ?
+      LIMIT 1
+      `,
+      [proposal.journal_id]
+    );
+    const journal = jourRows[0] || {};
+
+    return { reviewer, journal };
+  }
+
+  // --- Helper: safe mail send ----------------------------------------------
+  async function safeSendMail(to, subject, text) {
+    if (!to || typeof sendMail !== "function") return;
+    try {
+      await sendMail(to, subject, text);
+    } catch (err) {
+      console.error("[proposals] sendMail error:", err);
+    }
+  }
+
+  // --- Core transition handlers --------------------------------------------
+
+  async function handleReviewerAccept(token) {
+    const proposal = await findProposalByToken(
+      "reviewer_accept_token",
+      token
+    );
+    if (!proposal) {
+      return { ok: false, error: "invalid_or_expired_token" };
+    }
+
+    const { status, id } = proposal;
+
+    // If already final, do nothing
+    if (status === "active") {
+      return { ok: true, status: "active", message: "Proposal already active." };
+    }
+    if (status === "blacklisted") {
+      return {
+        ok: true,
+        status: "blacklisted",
+        message: "This proposal has already been rejected/blacklisted.",
+      };
+    }
+
+    const { reviewer, journal } = await loadReviewerAndJournal(proposal);
+    const reviewerName = reviewer.name || "Reviewer";
+    const reviewerEmail = reviewer.email || null;
+    const journalName = journal.journalName || "Journal";
+    const journalEmail = journal.contact_email || null;
+
+    if (status === "pending") {
+      // First vote: reviewer accepts -> R_accept
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'R_accept'
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      // Notify journal that reviewer accepted
+      if (journalEmail) {
+        const subj = `Alexandria Review – Reviewer has accepted proposal`;
+        const body = [
+          `Dear ${journalName},`,
+          ``,
+          `The reviewer ${reviewerName} has ACCEPTED the pending contract proposal.`,
+          ``,
+          `If you also accept, the contract will become ACTIVE.`,
+          ``,
+          `Sincerely,`,
+          `Alexandria Review`,
+        ].join("\n");
+        await safeSendMail(journalEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "R_accept",
+        message:
+          "Your acceptance has been recorded. The journal must also accept for the contract to become active.",
+      };
+    }
+
+    if (status === "J_accept") {
+      // Journal already accepted; now reviewer accepts -> ACTIVE
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'active', status_reason = NULL
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      // Notify both parties
+      const subj = `Alexandria Review – Proposal now active`;
+      const body = [
+        `The proposal between reviewer ${reviewerName} and journal ${journalName} is now ACTIVE.`,
+        ``,
+        `Sincerely,`,
+        `Alexandria Review`,
+      ].join("\n");
+
+      if (reviewerEmail) {
+        await safeSendMail(reviewerEmail, subj, body);
+      }
+      if (journalEmail) {
+        await safeSendMail(journalEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "active",
+        message: "Both parties have accepted. The contract is now active.",
+      };
+    }
+
+    if (status === "R_accept") {
+      // Duplicate click
+      return {
+        ok: true,
+        status: "R_accept",
+        message: "You have already accepted this proposal. Waiting on the journal.",
+      };
+    }
+
+    // Any other weird status
+    return {
+      ok: false,
+      status,
+      error: "unsupported_status_for_reviewer_accept",
+    };
+  }
+
+  async function handleReviewerReject(token) {
+    const proposal = await findProposalByToken(
+      "reviewer_reject_token",
+      token
+    );
+    if (!proposal) {
+      return { ok: false, error: "invalid_or_expired_token" };
+    }
+
+    const { status, id } = proposal;
+
+    if (status === "active") {
+      return {
+        ok: true,
+        status: "active",
+        message: "This contract is already active and cannot be rejected via this link.",
+      };
+    }
+
+    if (status === "blacklisted") {
+      return {
+        ok: true,
+        status: "blacklisted",
+        message: "This proposal has already been rejected/blacklisted.",
+      };
+    }
+
+    const { reviewer, journal } = await loadReviewerAndJournal(proposal);
+    const reviewerName = reviewer.name || "Reviewer";
+    const reviewerEmail = reviewer.email || null;
+    const journalName = journal.journalName || "Journal";
+    const journalEmail = journal.contact_email || null;
+
+    // Reviewer rejects; handle based on current status
+    if (status === "pending") {
+      // Solo reject => blacklisted, reason R_rejected
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'blacklisted', status_reason = 'R_rejected'
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      // Notify journal
+      if (journalEmail) {
+        const subj = `Alexandria Review – Proposal rejected by reviewer`;
+        const body = [
+          `Dear ${journalName},`,
+          ``,
+          `The reviewer ${reviewerName} has REJECTED the pending proposal.`,
+          `Both parties are now blacklisted from each other for future matching.`,
+          ``,
+          `Sincerely,`,
+          `Alexandria Review`,
+        ].join("\n");
+        await safeSendMail(journalEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "blacklisted",
+        message:
+          "You have rejected this proposal. Both you and the journal are now blacklisted from each other.",
+      };
+    }
+
+    if (status === "J_accept" || status === "R_accept") {
+      // Other side (or self) had accepted earlier; now reviewer rejects => both
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'blacklisted', status_reason = 'both'
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      const subj = `Alexandria Review – Proposal rejected and blacklisted`;
+      const body = [
+        `The proposal between reviewer ${reviewerName} and journal ${journalName} has been REJECTED by the reviewer after an acceptance was recorded.`,
+        ``,
+        `The pair is now blacklisted from further matching.`,
+        ``,
+        `Sincerely,`,
+        `Alexandria Review`,
+      ].join("\n");
+
+      if (reviewerEmail) {
+        await safeSendMail(reviewerEmail, subj, body);
+      }
+      if (journalEmail) {
+        await safeSendMail(journalEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "blacklisted",
+        message:
+          "You have rejected after an earlier acceptance. The pair is now blacklisted.",
+      };
+    }
+
+    return {
+      ok: false,
+      status,
+      error: "unsupported_status_for_reviewer_reject",
+    };
+  }
+
+  async function handleJournalAccept(token) {
+    const proposal = await findProposalByToken(
+      "journal_accept_token",
+      token
+    );
+    if (!proposal) {
+      return { ok: false, error: "invalid_or_expired_token" };
+    }
+
+    const { status, id } = proposal;
+
+    if (status === "active") {
+      return { ok: true, status: "active", message: "Proposal already active." };
+    }
+    if (status === "blacklisted") {
+      return {
+        ok: true,
+        status: "blacklisted",
+        message: "This proposal has already been rejected/blacklisted.",
+      };
+    }
+
+    const { reviewer, journal } = await loadReviewerAndJournal(proposal);
+    const reviewerName = reviewer.name || "Reviewer";
+    const reviewerEmail = reviewer.email || null;
+    const journalName = journal.journalName || "Journal";
+    const journalEmail = journal.contact_email || null;
+
+    if (status === "pending") {
+      // First vote: journal accepts -> J_accept
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'J_accept'
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      // Notify reviewer
+      if (reviewerEmail) {
+        const subj = `Alexandria Review – Journal has accepted proposal`;
+        const body = [
+          `Dear ${reviewerName},`,
+          ``,
+          `The journal ${journalName} has ACCEPTED the pending contract proposal.`,
+          ``,
+          `If you also accept, the contract will become ACTIVE.`,
+          ``,
+          `Sincerely,`,
+          `Alexandria Review`,
+        ].join("\n");
+        await safeSendMail(reviewerEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "J_accept",
+        message:
+          "Your acceptance has been recorded. The reviewer must also accept for the contract to become active.",
+      };
+    }
+
+    if (status === "R_accept") {
+      // Reviewer already accepted; now journal accepts -> ACTIVE
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'active', status_reason = NULL
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      const subj = `Alexandria Review – Proposal now active`;
+      const body = [
+        `The proposal between reviewer ${reviewerName} and journal ${journalName} is now ACTIVE.`,
+        ``,
+        `Sincerely,`,
+        `Alexandria Review`,
+      ].join("\n");
+
+      if (reviewerEmail) {
+        await safeSendMail(reviewerEmail, subj, body);
+      }
+      if (journalEmail) {
+        await safeSendMail(journalEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "active",
+        message: "Both parties have accepted. The contract is now active.",
+      };
+    }
+
+    if (status === "J_accept") {
+      return {
+        ok: true,
+        status: "J_accept",
+        message:
+          "You have already accepted this proposal. Waiting on the reviewer.",
+      };
+    }
+
+    return {
+      ok: false,
+      status,
+      error: "unsupported_status_for_journal_accept",
+    };
+  }
+
+  async function handleJournalReject(token) {
+    const proposal = await findProposalByToken(
+      "journal_reject_token",
+      token
+    );
+    if (!proposal) {
+      return { ok: false, error: "invalid_or_expired_token" };
+    }
+
+    const { status, id } = proposal;
+
+    if (status === "active") {
+      return {
+        ok: true,
+        status: "active",
+        message: "This contract is already active and cannot be rejected via this link.",
+      };
+    }
+
+    if (status === "blacklisted") {
+      return {
+        ok: true,
+        status: "blacklisted",
+        message: "This proposal has already been rejected/blacklisted.",
+      };
+    }
+
+    const { reviewer, journal } = await loadReviewerAndJournal(proposal);
+    const reviewerName = reviewer.name || "Reviewer";
+    const reviewerEmail = reviewer.email || null;
+    const journalName = journal.journalName || "Journal";
+    const journalEmail = journal.contact_email || null;
+
+    if (status === "pending") {
+      // Solo journal reject
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'blacklisted', status_reason = 'J_rejected'
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      if (reviewerEmail) {
+        const subj = `Alexandria Review – Proposal rejected by journal`;
+        const body = [
+          `Dear ${reviewerName},`,
+          ``,
+          `The journal ${journalName} has REJECTED the pending proposal.`,
+          `Both you and the journal are now blacklisted from each other for future matching.`,
+          ``,
+          `Sincerely,`,
+          `Alexandria Review`,
+        ].join("\n");
+        await safeSendMail(reviewerEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "blacklisted",
+        message:
+          "You have rejected this proposal. Both you and the reviewer are now blacklisted from each other.",
+      };
+    }
+
+    if (status === "R_accept" || status === "J_accept") {
+      // Other side had accepted; now journal rejects => both
+      await db.query(
+        `
+        UPDATE reviewer_journal_blacklist
+        SET status = 'blacklisted', status_reason = 'both'
+        WHERE id = ?
+        `,
+        [id]
+      );
+
+      const subj = `Alexandria Review – Proposal rejected and blacklisted`;
+      const body = [
+        `The proposal between reviewer ${reviewerName} and journal ${journalName} has been REJECTED by the journal after an acceptance was recorded.`,
+        ``,
+        `The pair is now blacklisted from further matching.`,
+        ``,
+        `Sincerely,`,
+        `Alexandria Review`,
+      ].join("\n");
+
+      if (reviewerEmail) {
+        await safeSendMail(reviewerEmail, subj, body);
+      }
+      if (journalEmail) {
+        await safeSendMail(journalEmail, subj, body);
+      }
+
+      return {
+        ok: true,
+        status: "blacklisted",
+        message:
+          "You have rejected after an earlier acceptance. The pair is now blacklisted.",
+      };
+    }
+
+    return {
+      ok: false,
+      status,
+      error: "unsupported_status_for_journal_reject",
+    };
+  }
+
+  // --- Routes ---------------------------------------------------------------
+
+  router.get("/reviewer/accept", async (req, res) => {
+    const token = String(req.query.token || "").trim();
+    const result = await handleReviewerAccept(token);
+    return res.json(result);
+  });
+
+  router.get("/reviewer/reject", async (req, res) => {
+    const token = String(req.query.token || "").trim();
+    const result = await handleReviewerReject(token);
+    return res.json(result);
+  });
+
+  router.get("/journal/accept", async (req, res) => {
+    const token = String(req.query.token || "").trim();
+    const result = await handleJournalAccept(token);
+    return res.json(result);
+  });
+
+  router.get("/journal/reject", async (req, res) => {
+    const token = String(req.query.token || "").trim();
+    const result = await handleJournalReject(token);
+    return res.json(result);
+  });
+
+  return router;
+}

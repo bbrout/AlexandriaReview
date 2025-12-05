@@ -23,6 +23,9 @@ import journalsRouter from './routes/journals.js';
 import reviewerRouter from './routes/reviewerRoutes.js';
 import deweyRouter from "./routes/deweyRoutes.js";
 import reviewerJournalMarketRoutes from "./routes/reviewerJournalMarketRoutes.js";
+import proposalsRouter from "./routes/proposalsRoutes.js";
+
+// ...
 
 console.log("[SERVER] Starting Alexandria API server");
 
@@ -188,13 +191,16 @@ app.get('/api/debug/session', (req, res) => {
 
 
 // ===== routers (mount after db & sessions) =====
-app.use('/api/journals', journalsRouter(db));
+const deps = { sendMail, BASE_URL };
+
+app.use('/api/journals', journalsRouter(db, { sendMail, BASE_URL }));
 app.use('/api/libraries', libraryAdminRouter(db));
-app.use('/api/library-auth', libraryAuthRouter(db, { sendMail, BASE_URL }));
+app.use('/api/library-auth', libraryAuthRouter(db, deps));
 app.use('/api', libraryAdminRouter(db));   // required by your previous code
-app.use('/api', reviewerRouter(db));
+app.use('/api', reviewerRouter(db, deps));
 app.use("/api/dewey", deweyRouter(db));
-app.use("/api/market", reviewerJournalMarketRoutes(db));
+app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
+app.use("/api/proposals", proposalsRouter(db, { sendMail, BASE_URL }));
 
 app.get("/api/__whoami", (req, res) => {
   res.json({

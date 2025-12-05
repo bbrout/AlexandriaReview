@@ -1,6 +1,8 @@
 // backend/lib/marketCore.js
 // Core market logic for reviewer–journal matching
 
+import { createProposalAndSendEmails } from "./proposalEngine.js";
+
 /**
  * Run matching for the segment associated with this journal,
  * then return a summary of the remaining market.
@@ -12,8 +14,9 @@
  * IMPORTANT: This is a *local* clearing pass for that segment,
  * not a full global exchange engine.
  *
- * @param {import('mysql2/promise').Pool} db
+ * @param {import("mysql2").Pool | import("mysql2/promise").Pool} db
  * @param {number} journalId
+ * @param {{ sendMail?: Function, BASE_URL?: string }} deps
  * @returns {Promise<{
  *   ok: true,
  *   journalId: number,
@@ -25,14 +28,25 @@
  * }>}
  */
 
+// Always give ourselves a promise-style interface
+function getPromiseDb(db) {
+  if (db && typeof db.promise === "function") {
+    return db.promise();
+  }
+  return db;
+}
+
 // Internal helper: clear all possible trades in a given segment.
 // segmentClass + segmentDiv are the (class_code, division_code) pair.
-async function clearSegment(db, segmentClass, segmentDiv) {
+async function clearSegment(db, segmentClass, segmentDiv, deps = {}) {
   if (!segmentClass || !segmentDiv) return;
 
+  const conn = getPromiseDb(db);
+  const { sendMail, BASE_URL } = deps;
+
   while (true) {
-    // Find lowest ask in this segment
-    const [lowestAskRows] = await db.query(
+    // 1. Find lowest ask in this segment
+    const [lowestAskRows] = await conn.query(
       `
       SELECT id, journal_id, percent_to_journal
       FROM journal_market_asks
@@ -43,8 +57,8 @@ async function clearSegment(db, segmentClass, segmentDiv) {
       [segmentClass, segmentDiv]
     );
 
-    // Find highest bid in this segment
-    const [highestBidRows] = await db.query(
+    // 2. Find highest bid in this segment
+    const [highestBidRows] = await conn.query(
       `
       SELECT id, reviewer_id, percent_to_journal
       FROM reviewer_market_bids
@@ -62,14 +76,15 @@ async function clearSegment(db, segmentClass, segmentDiv) {
 
     const lowestAskRow = lowestAskRows[0];
     const highestBidRow = highestBidRows[0];
+
     const lowestAskPct = Number(lowestAskRow.percent_to_journal);
     const highestBidPct = Number(highestBidRow.percent_to_journal);
 
     if (lowestAskPct <= highestBidPct) {
       const settlementPct = lowestAskPct;
 
-      // Insert into reviewer_journal_blacklist as pending
-      await db.query(
+      // 3. Insert into reviewer_journal_blacklist as pending
+      const [insertResult] = await conn.query(
         `
         INSERT INTO reviewer_journal_blacklist (
           reviewer_id,
@@ -99,31 +114,45 @@ async function clearSegment(db, segmentClass, segmentDiv) {
         ]
       );
 
-      // Remove from order books
-      await db.query(
+      const proposalId = insertResult.insertId;
+
+      // 4. Generate tokens + send emails (if sendMail is provided)
+      await createProposalAndSendEmails(conn, {
+        proposalId,
+        reviewerId:   highestBidRow.reviewer_id,
+        journalId:    lowestAskRow.journal_id,
+        agreedPercent: settlementPct,
+        sendMail,
+        BASE_URL,
+      });
+
+      // 5. Remove filled orders from order books
+      await conn.query(
         `DELETE FROM journal_market_asks WHERE id = ?`,
         [lowestAskRow.id]
       );
-      await db.query(
+      await conn.query(
         `DELETE FROM reviewer_market_bids WHERE id = ?`,
         [highestBidRow.id]
       );
 
-      // loop again (LABEL1)
+      // loop again to see if more trades are possible
       continue;
     } else {
-      // best bid below best ask -> cleared
+      // best bid below best ask -> no further trades
       break;
     }
   }
 }
 
-export async function runJournalMarketSummary(db, journalId) {
+export async function runJournalMarketSummary(db, journalId, deps = {}) {
+  const conn = getPromiseDb(db);
+
   let segmentClass = null;
   let segmentDiv = null;
 
-  // 1. Determine segment
-  const [askRowsForJournal] = await db.query(
+  // 1. Determine segment for this journal
+  const [askRowsForJournal] = await conn.query(
     `
     SELECT class_code, division_code
     FROM journal_market_asks
@@ -137,7 +166,7 @@ export async function runJournalMarketSummary(db, journalId) {
     segmentClass = askRowsForJournal[0].class_code;
     segmentDiv   = askRowsForJournal[0].division_code;
   } else {
-    const [termRows] = await db.query(
+    const [termRows] = await conn.query(
       `
       SELECT class_code, division_code
       FROM journal_terms
@@ -146,7 +175,9 @@ export async function runJournalMarketSummary(db, journalId) {
       `,
       [journalId]
     );
+
     if (termRows.length === 0) {
+      // Journal has no terms, nothing to do
       return {
         ok: true,
         journalId,
@@ -157,15 +188,16 @@ export async function runJournalMarketSummary(db, journalId) {
         journalInMoney: false,
       };
     }
+
     segmentClass = termRows[0].class_code;
     segmentDiv   = termRows[0].division_code;
   }
 
-  // 2. Clear trades in this segment
-  await clearSegment(db, segmentClass, segmentDiv);
+  // 2. Clear trades in this segment (will create proposals + emails)
+  await clearSegment(conn, segmentClass, segmentDiv, deps);
 
-  // 3. Snapshot after clearing
-  const [lowestAskRows2] = await db.query(
+  // 3. Snapshot *after* clearing
+  const [lowestAskRows2] = await conn.query(
     `
     SELECT journal_id, percent_to_journal
     FROM journal_market_asks
@@ -177,7 +209,7 @@ export async function runJournalMarketSummary(db, journalId) {
   );
   const lowestAskRow2 = lowestAskRows2[0] || null;
 
-  const [highestBidRows2] = await db.query(
+  const [highestBidRows2] = await conn.query(
     `
     SELECT reviewer_id, percent_to_journal
     FROM reviewer_market_bids
@@ -209,7 +241,8 @@ export async function runJournalMarketSummary(db, journalId) {
 }
 
 // Allow non-journal actors (reviewer side) to clear a whole segment
-export async function clearSegmentForCodes(db, classCode, divisionCode) {
+export async function clearSegmentForCodes(db, classCode, divisionCode, deps = {}) {
   if (!classCode || !divisionCode) return;
-  await clearSegment(db, classCode, divisionCode);
+  const conn = getPromiseDb(db);
+  await clearSegment(conn, classCode, divisionCode, deps);
 }

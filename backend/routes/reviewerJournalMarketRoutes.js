@@ -4,14 +4,19 @@ import { runJournalMarketSummary } from "../lib/marketCore.js";
 
 /**
  * Mounted in server.js as:
- *   app.use("/api/market", reviewerJournalMarketRoutes(db));
+ *   app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
  *
  * So this router's "/journal/:journalId/summary" becomes:
  *   GET /api/market/journal/:journalId/summary
  */
-export default function reviewerJournalMarketRoutes(dbPool) {
+
+export default function reviewerJournalMarketRoutes(dbPool, deps = {}) {
+  const { sendMail, BASE_URL } = deps;
   const router = express.Router();
-  const db = dbPool.promise(); // promise-based wrapper
+
+  // We let marketCore normalize promise vs callback via getPromiseDb,
+  // so we can pass dbPool straight through.
+  const db = dbPool;
 
   // Only allow calls from a library session
   function ensureLibrarySession(req, res, next) {
@@ -29,6 +34,7 @@ export default function reviewerJournalMarketRoutes(dbPool) {
     ensureLibrarySession,
     async (req, res) => {
       const journalId = Number(req.params.journalId) || 0;
+
       if (!Number.isFinite(journalId) || journalId <= 0) {
         return res
           .status(400)
@@ -36,8 +42,10 @@ export default function reviewerJournalMarketRoutes(dbPool) {
       }
 
       try {
-        const summary = await runJournalMarketSummary(db, journalId);
-        // runJournalMarketSummary returns { ok:true, ... }
+        const summary = await runJournalMarketSummary(db, journalId, {
+          sendMail,
+          BASE_URL,
+        });
         return res.json(summary);
       } catch (err) {
         console.error("[MARKET] /journal/:id/summary error", err);
