@@ -38,110 +38,112 @@ function getPromiseDb(db) {
 
 // Internal helper: clear all possible trades in a given segment.
 // segmentClass + segmentDiv are the (class_code, division_code) pair.
+// Internal helper: clear all possible trades in a given segment.
+// segmentClass + segmentDiv are the (class_code, division_code) pair.
 async function clearSegment(db, segmentClass, segmentDiv, deps = {}) {
   if (!segmentClass || !segmentDiv) return;
-
   const conn = getPromiseDb(db);
   const { sendMail, BASE_URL } = deps;
 
   while (true) {
-    // 1. Find lowest ask in this segment
-    const [lowestAskRows] = await conn.query(
+    // Find the best (ask, bid) pair in this segment:
+    //  - same class/division
+    //  - bid >= ask
+    //  - NO existing row in reviewer_journal_blacklist for that pair
+    const [matchRows] = await conn.query(
       `
-      SELECT id, journal_id, percent_to_journal
-      FROM journal_market_asks
-      WHERE class_code = ? AND division_code = ?
-      ORDER BY percent_to_journal ASC, created_at ASC
+      SELECT
+        j.id                 AS ask_id,
+        j.journal_id         AS journal_id,
+        j.percent_to_journal AS ask_pct,
+        r.id                 AS bid_id,
+        r.reviewer_id        AS reviewer_id,
+        r.percent_to_journal AS bid_pct
+      FROM journal_market_asks j
+      JOIN reviewer_market_bids r
+        ON r.class_code = j.class_code
+       AND r.division_code = j.division_code
+       AND r.percent_to_journal >= j.percent_to_journal
+      LEFT JOIN reviewer_journal_blacklist b
+        ON b.reviewer_id = r.reviewer_id
+       AND b.journal_id  = j.journal_id
+      WHERE j.class_code   = ?
+        AND j.division_code = ?
+        AND b.id IS NULL     -- exclude pairs that already have any relationship
+      ORDER BY
+        j.percent_to_journal ASC,  -- lowest ask first
+        j.created_at         ASC,
+        r.percent_to_journal DESC, -- highest bid first (given ask)
+        r.created_at         ASC
       LIMIT 1
       `,
       [segmentClass, segmentDiv]
     );
 
-    // 2. Find highest bid in this segment
-    const [highestBidRows] = await conn.query(
+    if (matchRows.length === 0) {
+      // No tradable pair left in this segment (either no orders or all allowed
+      // pairs are already represented in reviewer_journal_blacklist).
+      break;
+    }
+
+    const row         = matchRows[0];
+    const askId       = row.ask_id;
+    const bidId       = row.bid_id;
+    const journalId   = row.journal_id;
+    const reviewerId  = row.reviewer_id;
+    const settlementPct = Number(row.ask_pct); // we clear at the ask side
+
+    // 3. Insert into reviewer_journal_blacklist as pending
+    const [insertResult] = await conn.query(
       `
-      SELECT id, reviewer_id, percent_to_journal
-      FROM reviewer_market_bids
-      WHERE class_code = ? AND division_code = ?
-      ORDER BY percent_to_journal DESC, created_at ASC
-      LIMIT 1
+      INSERT INTO reviewer_journal_blacklist (
+        reviewer_id,
+        journal_id,
+        agreed_percent,
+        status,
+        proposal_expires_at,
+        created_by,
+        status_reason,
+        created_at
+      )
+      VALUES (
+        ?,                -- reviewer_id
+        ?,                -- journal_id
+        ?,                -- agreed_percent
+        'pending',        -- status
+        DATE_ADD(NOW(), INTERVAL 1 DAY), -- proposal_expires_at
+        'system',         -- created_by
+        NULL,             -- status_reason
+        NOW()             -- created_at
+      )
       `,
-      [segmentClass, segmentDiv]
+      [ reviewerId, journalId, settlementPct ]
     );
 
-    if (lowestAskRows.length === 0 || highestBidRows.length === 0) {
-      // no more trades possible
-      break;
-    }
+    const proposalId = insertResult.insertId;
 
-    const lowestAskRow = lowestAskRows[0];
-    const highestBidRow = highestBidRows[0];
+    // 4. Generate tokens + send emails (if sendMail is provided)
+    await createProposalAndSendEmails(conn, {
+      proposalId,
+      reviewerId,
+      journalId,
+      agreedPercent: settlementPct,
+      sendMail,
+      BASE_URL,
+    });
 
-    const lowestAskPct = Number(lowestAskRow.percent_to_journal);
-    const highestBidPct = Number(highestBidRow.percent_to_journal);
+    // 5. Remove *only these* filled orders from the order books.
+    //    Other bids/asks for other counterparties stay in the market.
+    await conn.query(
+      `DELETE FROM journal_market_asks WHERE id = ?`,
+      [askId]
+    );
+    await conn.query(
+      `DELETE FROM reviewer_market_bids WHERE id = ?`,
+      [bidId]
+    );
 
-    if (lowestAskPct <= highestBidPct) {
-      const settlementPct = lowestAskPct;
-
-      // 3. Insert into reviewer_journal_blacklist as pending
-      const [insertResult] = await conn.query(
-        `
-        INSERT INTO reviewer_journal_blacklist (
-          reviewer_id,
-          journal_id,
-          agreed_percent,
-          status,
-          proposal_expires_at,
-          created_by,
-          status_reason,
-          created_at
-        )
-        VALUES (
-          ?,                -- reviewer_id
-          ?,                -- journal_id
-          ?,                -- agreed_percent
-          'pending',        -- status
-          DATE_ADD(NOW(), INTERVAL 1 DAY), -- proposal_expires_at
-          'system',         -- created_by
-          NULL,             -- status_reason
-          NOW()             -- created_at
-        )
-        `,
-        [
-          highestBidRow.reviewer_id,
-          lowestAskRow.journal_id,
-          settlementPct,
-        ]
-      );
-
-      const proposalId = insertResult.insertId;
-
-      // 4. Generate tokens + send emails (if sendMail is provided)
-      await createProposalAndSendEmails(conn, {
-        proposalId,
-        reviewerId:   highestBidRow.reviewer_id,
-        journalId:    lowestAskRow.journal_id,
-        agreedPercent: settlementPct,
-        sendMail,
-        BASE_URL,
-      });
-
-      // 5. Remove filled orders from order books
-      await conn.query(
-        `DELETE FROM journal_market_asks WHERE id = ?`,
-        [lowestAskRow.id]
-      );
-      await conn.query(
-        `DELETE FROM reviewer_market_bids WHERE id = ?`,
-        [highestBidRow.id]
-      );
-
-      // loop again to see if more trades are possible
-      continue;
-    } else {
-      // best bid below best ask -> no further trades
-      break;
-    }
+    // Loop again to see if more trades are possible in this segment.
   }
 }
 
@@ -211,14 +213,21 @@ export async function runJournalMarketSummary(db, journalId, deps = {}) {
 
   const [highestBidRows2] = await conn.query(
     `
-    SELECT reviewer_id, percent_to_journal
-    FROM reviewer_market_bids
-    WHERE class_code = ? AND division_code = ?
-    ORDER BY percent_to_journal DESC, created_at ASC
+    SELECT r.reviewer_id, r.percent_to_journal
+    FROM reviewer_market_bids r
+    WHERE r.class_code = ? AND r.division_code = ?
+      AND NOT EXISTS (
+        SELECT 1
+        FROM reviewer_journal_blacklist b
+        WHERE b.reviewer_id = r.reviewer_id
+          AND b.journal_id  = ?
+      )
+    ORDER BY r.percent_to_journal DESC, r.created_at ASC
     LIMIT 1
     `,
-    [segmentClass, segmentDiv]
+    [segmentClass, segmentDiv, journalId]
   );
+
   const highestBidRow2 = highestBidRows2[0] || null;
 
   const lowestAsk =

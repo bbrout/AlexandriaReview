@@ -887,7 +887,14 @@ router.delete("/reviewer/market/bid", requireReviewer, async (req, res) => {
           section_code5: actorBid.section_code5,
         };
       }
-
+      // 🔴 NEW: if we know the subject segment, run the matcher for that segment
+      if (subjectContext) {
+        await clearSegmentForCodes(db, subjectContext.class_code, subjectContext.division_code, {
+          sendMail,
+          BASE_URL,
+        });
+      }
+      // 🔴 END NEW
       // 2) All reviewer bids; filter by subject compatibility to compute global highest bid
       const allBids = await q(
         `SELECT
