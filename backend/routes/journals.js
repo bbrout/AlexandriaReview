@@ -45,24 +45,28 @@ export default function journalsRouter(db, deps = {}) {
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
 
-  function triggerMarketClearForJournal(journalId) {
-    runJournalMarketSummary(db, journalId, { sendMail, BASE_URL })
-      .then((summary) => {
-        if (summary && summary.ok) {
-          console.log(
-            `[MARKET] background clear for journal ${journalId} done; ` +
-              `segment=${summary.segmentClass}/${summary.segmentDiv}, ` +
-              `lowestAsk=${summary.lowestAsk}, highestBid=${summary.highestBid}`
-          );
-        }
-      })
-      .catch((err) => {
-        console.error(
-          `[MARKET] background clear for journal ${journalId} failed:`,
-          err
-        );
-      });
+async function triggerMarketClearForJournal(journalId) {
+  try {
+    const summary = await runJournalMarketSummary(db, journalId, {
+      sendMail,
+      BASE_URL,
+    });
+
+    if (summary && summary.ok) {
+      console.log(
+        `[MARKET] clear for journal ${journalId} done; ` +
+          `segment=${summary.segmentClass}/${summary.segmentDiv}, ` +
+          `lowestAsk=${summary.lowestAsk}, highestBid=${summary.highestBid}`
+      );
+    }
+  } catch (err) {
+    console.error(
+      `[MARKET] clear for journal ${journalId} failed:`,
+      err
+    );
   }
+}
+
 
   const normStr = (v) => {
     if (v === null || v === undefined) return null;
@@ -816,7 +820,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
       );
 
       // 🔁 NEW: clear market for this journal’s segment in the background
-      triggerMarketClearForJournal(journalId);
+      await triggerMarketClearForJournal(journalId);
 
       return res.json({ ok: true });
     } catch (e) {
@@ -856,7 +860,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
       }
 
       // 🔁 NEW: after a successful update, clear this journal’s segment
-      triggerMarketClearForJournal(journalId);
+      await triggerMarketClearForJournal(journalId);
 
       return res.json({ ok: true, percent_to_journal: pct });
     } catch (e) {
@@ -887,7 +891,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
       }
 
       // 🔁 NEW: after a successful delete, clear this journal’s segment
-      triggerMarketClearForJournal(journalId);
+      await triggerMarketClearForJournal(journalId);
 
       return res.json({
         ok: true,

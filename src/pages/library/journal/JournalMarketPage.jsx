@@ -12,6 +12,7 @@ export default function JournalMarketPage() {
   const [phase, setPhase] = useState("checking"); // "checking" | "error" | "ready"
   const [errorKind, setErrorKind] = useState(null); // "noJournal" | "server"
   const [errorMsg, setErrorMsg] = useState("");
+
   const [journalId, setJournalId] = useState(null);
   const [journalName, setJournalName] = useState("");
 
@@ -63,6 +64,7 @@ export default function JournalMarketPage() {
   // -------------------------------------------------------
   useEffect(() => {
     if (phase !== "ready" || !journalId) return;
+
     let cancelled = false;
 
     async function loadMarketStatus() {
@@ -78,10 +80,9 @@ export default function JournalMarketPage() {
             credentials: "include",
           }
         );
-
         if (cancelled) return;
-        const resJson = res?.json || {};
 
+        const resJson = res?.json || {};
         if (res.ok && resJson.ok) {
           setInMarket(!!resJson.inMarket);
           setCurrentAsk(resJson.ask || null);
@@ -116,10 +117,101 @@ export default function JournalMarketPage() {
   }, [phase, journalId]);
 
   // -------------------------------------------------------
-  // 3. Enter market: publish current journal_terms into journal_market_asks
+  // 3. View-market summary: lowest ask, highest bid, "in the money"
+  //    (now used automatically, not behind a button)
+  // -------------------------------------------------------
+async function loadMarketSummary() {
+  if (!journalId) return;
+  setSummaryLoading(true);
+  setSummaryError("");
+
+  try {
+    // 1) Get summary (this may also clear a matching ask/bid pair)
+    const res = await apiJson(
+      `/api/market/journal/${journalId}/summary`,
+      {
+        method: "GET",
+        credentials: "include",
+      }
+    );
+    const resJson = res?.json || {};
+
+    if (res.ok && resJson.ok) {
+      setSummary(resJson);
+      if (DEBUG) {
+        console.log("[JournalMarket] summary from API", resJson);
+      }
+
+      // 2) Immediately re-sync the journal's own ask, because the
+      //    matching engine may just have removed it when a proposal
+      //    was created.
+      try {
+        const askRes = await apiJson(
+          `/api/journals/${journalId}/market/ask`,
+          {
+            method: "GET",
+            credentials: "include",
+          }
+        );
+        const askJson = askRes?.json || {};
+
+        if (askRes.ok && askJson.ok) {
+          setInMarket(!!askJson.inMarket);
+          setCurrentAsk(askJson.ask || null);
+        } else if (askRes.status === 404) {
+          setInMarket(false);
+          setCurrentAsk(null);
+          setStatusMsg(
+            "This journal is not currently in the reviewer market."
+          );
+        } else {
+          // Don’t scream too loudly, just note it
+          console.warn(
+            "[JournalMarket] refresh ask after summary: non-ok response",
+            askJson
+          );
+        }
+      } catch (e) {
+        console.error(
+          "[JournalMarket] refresh ask after summary error",
+          e
+        );
+      }
+    } else if (
+      res.status === 401 ||
+      resJson.error === "unauthorized_library"
+    ) {
+      setSummaryError(
+        "Your library session is not authorized. Please sign in again via the Library Portal."
+      );
+      setSummary(null);
+    } else {
+      setSummaryError("Failed to load market summary.");
+      setSummary(null);
+    }
+  } catch (err) {
+    console.error("[JournalMarket] loadMarketSummary error", err);
+    setSummaryError("Network error while loading market summary.");
+    setSummary(null);
+  } finally {
+    setSummaryLoading(false);
+  }
+}
+
+  // Auto-load summary on initial ready
+  useEffect(() => {
+    if (phase === "ready" && journalId) {
+      loadMarketSummary();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, journalId]);
+
+  // -------------------------------------------------------
+  // 4. Enter market: publish current journal_terms into journal_market_asks
   // -------------------------------------------------------
   async function handleEnterMarket() {
     if (!journalId) return;
+
     setStatusMsg("");
     setMarketError("");
     setLoading(true);
@@ -152,6 +244,9 @@ export default function JournalMarketPage() {
         if (refreshed.ok && rJson.ok) {
           setCurrentAsk(rJson.ask || null);
         }
+
+        // NEW: auto-refresh summary after entering market
+        await loadMarketSummary();
       } else if (resJson.error === "no_terms_found") {
         setStatusMsg(
           "This journal has no terms yet. Please set journal terms first."
@@ -172,10 +267,11 @@ export default function JournalMarketPage() {
   }
 
   // -------------------------------------------------------
-  // 4. Withdraw from market: delete journal_market_asks row
+  // 5. Withdraw from market: delete journal_market_asks row
   // -------------------------------------------------------
   async function handleWithdrawFromMarket() {
     if (!journalId) return;
+
     setMarketError("");
     setStatusMsg("");
     setLoading(true);
@@ -197,10 +293,16 @@ export default function JournalMarketPage() {
           resJson.message ||
             "This journal has been withdrawn from the reviewer market."
         );
+
+        // NEW: refresh summary after withdrawing
+        await loadMarketSummary();
       } else if (res.status === 404) {
         setStatusMsg("This journal has no active ask in the market.");
         setInMarket(false);
         setCurrentAsk(null);
+
+        // Still refresh summary to show empty state
+        await loadMarketSummary();
       } else {
         setMarketError(
           resJson.error || "Failed to withdraw journal from market."
@@ -215,14 +317,16 @@ export default function JournalMarketPage() {
   }
 
   // -------------------------------------------------------
-  // 5. Edit ask (percent_to_journal)
+  // 6. Edit ask (percent_to_journal)
   // -------------------------------------------------------
   function startEditAsk() {
     if (!inMarket || !currentAsk) return;
+
     const pct =
       currentAsk.percent_to_journal != null
         ? String(currentAsk.percent_to_journal)
         : "";
+
     setEditPercent(pct);
     setEditError("");
     setStatusMsg("");
@@ -234,106 +338,52 @@ export default function JournalMarketPage() {
     setEditError("");
   }
 
-  async function handleSaveAsk() {
-    if (!journalId) return;
-    setEditError("");
-    setStatusMsg("");
+async function handleSaveAsk() {
+  if (!journalId) return;
 
-    const pct = Number(editPercent);
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-      setEditError("Please enter a valid percent between 0 and 100.");
+  setEditError("");
+  setStatusMsg("");
+
+  const pct = Number(editPercent);
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    setEditError("Please enter a valid percent between 0 and 100.");
+    return;
+  }
+
+  setLoading(true);
+  try {
+    const res = await apiJson(
+      `/api/journals/${journalId}/market/ask`,
+      {
+        method: "PUT",
+        credentials: "include",
+        body: { percent_to_journal: pct },
+      }
+    );
+
+    const resJson = res?.json || {};
+
+    if (res.ok && resJson.ok) {
+      // Don't trust any local state here — a trade may have just fired,
+      // the ask/bid may have been deleted, etc.
+      // Just force a full page reload so all hooks re-run
+      // and the latest backend truth is shown.
+      window.location.reload();
       return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await apiJson(
-        `/api/journals/${journalId}/market/ask`,
-        {
-          method: "PUT",
-          credentials: "include",
-          body: { percent_to_journal: pct },
-        }
+    } else if (res.status === 404 || resJson.error === "no_market_ask") {
+      setEditError(
+        "No active market ask found to update. Try entering the market again."
       );
-      const resJson = res?.json || {};
-
-      if (res.ok && resJson.ok) {
-        setCurrentAsk((prev) =>
-          prev ? { ...prev, percent_to_journal: pct } : prev
-        );
-        setStatusMsg(
-          `This journal’s ask has been updated to ${pct}% to journal.`
-        );
-        setEditingAsk(false);
-      } else if (res.status === 404 || resJson.error === "no_market_ask") {
-        setEditError(
-          "No active market ask found to update. Try entering the market again."
-        );
-      } else {
-        setEditError("Failed to update journal ask.");
-      }
-    } catch (err) {
-      console.error("[JournalMarket] update ask error", err);
-      setEditError("Network error while updating journal ask.");
-    } finally {
-      setLoading(false);
+    } else {
+      setEditError("Failed to update journal ask.");
     }
+  } catch (err) {
+    console.error("[JournalMarket] update ask error", err);
+    setEditError("Network error while updating journal ask.");
+  } finally {
+    setLoading(false);
   }
-
-  // -------------------------------------------------------
-  // 6. View-market summary: lowest ask, highest bid, "in the money"
-  // -------------------------------------------------------
-  async function loadMarketSummary() {
-    if (!journalId) return;
-    setSummaryLoading(true);
-    setSummaryError("");
-
-    try {
-      const res = await apiJson(
-        `/api/market/journal/${journalId}/summary`,
-        {
-          method: "GET",
-          credentials: "include",
-        }
-      );
-      const resJson = res?.json || {};
-
-      if (res.ok && resJson.ok) {
-        setSummary(resJson);
-        if (res.ok && resJson.ok) {
-          setSummary(resJson);
-          if (DEBUG) {
-            console.log("[JournalMarket] summary from API", resJson);
-          }
-        }
- 
-     } else if (
-        res.status === 401 ||
-        resJson.error === "unauthorized_library"
-      ) {
-        setSummaryError(
-          "Your library session is not authorized. Please sign in again via the Library Portal."
-        );
-        setSummary(null);
-      } else {
-        setSummaryError("Failed to load market summary.");
-        setSummary(null);
-      }
-    } catch (err) {
-      console.error("[JournalMarket] loadMarketSummary error", err);
-      setSummaryError("Network error while loading market summary.");
-      setSummary(null);
-    } finally {
-      setSummaryLoading(false);
-    }
-  }
-
-  // Optional: auto-load summary when ready
-  useEffect(() => {
-    if (phase === "ready" && journalId) {
-      loadMarketSummary();
-    }
-  }, [phase, journalId]);
+}
 
   // -------------------------------------------------------
   // 7. Guard render states
@@ -482,85 +532,78 @@ export default function JournalMarketPage() {
             >
               {loading ? "Working…" : "Take journal out of market"}
             </button>
-
-            {/* View market (inline summary, no popup) */}
-            <button
-              type="button"
-              onClick={loadMarketSummary}
-              disabled={summaryLoading}
-              className="px-4 py-2 rounded border text-sm disabled:opacity-50"
-            >
-              {summaryLoading ? "Refreshing market…" : "View market"}
-            </button>
           </div>
 
+          {/* Inline auto-updating market summary (no button) */}
           {summaryError && (
             <div className="mt-3 text-sm text-red-700">{summaryError}</div>
           )}
 
-{summary && (() => {
-  // Normalise what we got back from the API into clean numbers or null
-  const rawLowest =
-    typeof summary.lowestAsk === "number"
-      ? summary.lowestAsk
-      : summary.lowestAskPercent != null
-      ? Number(summary.lowestAskPercent)
-      : null;
+          {summaryLoading && (
+            <div className="mt-3 text-sm text-gray-600">
+              Refreshing market overview…
+            </div>
+          )}
 
-  const rawHighest =
-    typeof summary.highestBid === "number"
-      ? summary.highestBid
-      : summary.highestBidPercent != null
-      ? Number(summary.highestBidPercent)
-      : null;
+          {summary && (() => {
+            // Normalise what we got back from the API into clean numbers or null
+            const rawLowest =
+              typeof summary.lowestAsk === "number"
+                ? summary.lowestAsk
+                : summary.lowestAskPercent != null
+                ? Number(summary.lowestAskPercent)
+                : null;
 
-  const lowestAskDisplay =
-    Number.isFinite(rawLowest) ? rawLowest.toFixed(2) : null;
-  const highestBidDisplay =
-    Number.isFinite(rawHighest) ? rawHighest.toFixed(2) : null;
+            const rawHighest =
+              typeof summary.highestBid === "number"
+                ? summary.highestBid
+                : summary.highestBidPercent != null
+                ? Number(summary.highestBidPercent)
+                : null;
 
-  const journalInMoney = !!summary.journalInMoney;
+            const lowestAskDisplay =
+              Number.isFinite(rawLowest) ? rawLowest.toFixed(2) : null;
+            const highestBidDisplay =
+              Number.isFinite(rawHighest) ? rawHighest.toFixed(2) : null;
 
-  return (
-    <div className="mt-4 border rounded-lg p-4 bg-slate-50 space-y-2">
-      <h3 className="text-sm font-semibold">Market overview</h3>
+            const journalInMoney = !!summary.journalInMoney;
 
-      <p className="text-sm">
-        Lowest ask in this classification segment:{" "}
-        {lowestAskDisplay != null ? (
-          <strong>{lowestAskDisplay}% to journal</strong>
-        ) : (
-          <span>no active asks</span>
-        )}
-      </p>
-
-      <p className="text-sm">
-        Highest reviewer bid in this classification segment:{" "}
-        {highestBidDisplay != null ? (
-          <strong>{highestBidDisplay}% to journal</strong>
-        ) : (
-          <span>no active bids</span>
-        )}
-      </p>
-
-      {journalInMoney && lowestAskDisplay != null && (
-        <p className="text-sm text-green-700">
-          This journal currently has the lowest ask in its segment (in the
-          money).
-        </p>
-      )}
-
-      {!journalInMoney && lowestAskDisplay != null && (
-        <p className="text-sm text-gray-700">
-          This journal is currently out of the money (another journal has an
-          equal or lower ask with earlier priority).
-        </p>
-      )}
-    </div>
-  );
-})()}
-
-
+            return (
+              <div className="mt-4 border rounded-lg p-4 bg-slate-50 space-y-2">
+                <h3 className="text-sm font-semibold">
+                  Market overview
+                </h3>
+                <p className="text-sm">
+                  Lowest ask in this classification segment:{" "}
+                  {lowestAskDisplay != null ? (
+                    <strong>{lowestAskDisplay}% to journal</strong>
+                  ) : (
+                    <span>no active asks</span>
+                  )}
+                </p>
+                <p className="text-sm">
+                  Highest reviewer bid in this classification segment:{" "}
+                  {highestBidDisplay != null ? (
+                    <strong>{highestBidDisplay}% to journal</strong>
+                  ) : (
+                    <span>no active bids</span>
+                  )}
+                </p>
+                {journalInMoney && lowestAskDisplay != null && (
+                  <p className="text-sm text-green-700">
+                    This journal currently has the lowest ask in its segment
+                    (in the money).
+                  </p>
+                )}
+                {!journalInMoney && lowestAskDisplay != null && (
+                  <p className="text-sm text-gray-700">
+                    This journal is currently out of the money (another journal
+                    has an equal or lower ask with earlier priority).
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Inline edit block for updating ask */}
           {editingAsk && (

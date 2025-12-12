@@ -709,7 +709,7 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
       );
 
       // 🔁 NEW: clear this classification segment after posting bid
-      await clearSegmentForCodes(dbp, t.class_code, t.division_code);
+      await clearSegmentForCodes(dbp, t.class_code, t.division_code, { sendMail, BASE_URL });
 
       return res.json({ ok: true });
     } catch (e) {
@@ -763,7 +763,8 @@ router.put("/reviewer/market/bid", requireReviewer, async (req, res) => {
       await clearSegmentForCodes(
         dbp,
         segRows[0].class_code,
-        segRows[0].division_code
+        segRows[0].division_code,
+        { sendMail, BASE_URL }
       );
     }
 
@@ -824,7 +825,7 @@ router.delete("/reviewer/market/bid", requireReviewer, async (req, res) => {
 
     // 🔁 NEW: clear the affected segment after the change
     if (seg.class_code && seg.division_code) {
-      await clearSegmentForCodes(dbp, seg.class_code, seg.division_code);
+      await clearSegmentForCodes(dbp, seg.class_code, seg.division_code,{ sendMail, BASE_URL });
     }
 
     return res.json({
