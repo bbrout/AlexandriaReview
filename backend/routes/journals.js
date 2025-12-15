@@ -227,7 +227,7 @@ async function verifyOJS({ baseUrl, token, declaredAuth = 'bearer', timeoutMs = 
         proposal_expires_at,
         created_by,
         created_at,
-        updated_at
+        last_status_at
       FROM reviewer_journal_blacklist
       WHERE id = ?
         AND journal_id = ?
@@ -1100,35 +1100,6 @@ router.get("/market-status", async (req, res) => {
   }
 });
 
-// Backend route to get the market status (lowest ask, highest bid)
-router.get('/api/journals/:journalId/market/status', async (req, res) => {
-  const { journalId } = req.params;
-
-  try {
-    // Fetch the lowest ask
-    const lowestAsk = await q(
-      `SELECT * FROM journal_market_asks WHERE journal_id = ? ORDER BY percent_to_journal ASC LIMIT 1`,
-      [journalId]
-    );
-
-    // Fetch the highest bid
-    const highestBid = await q(
-      `SELECT * FROM reviewer_market_bids WHERE journal_id = ? ORDER BY percent_to_journal DESC LIMIT 1`,
-      [journalId]
-    );
-
-    // Respond with the data
-    res.json({
-      ok: true,
-      lowestAsk: lowestAsk[0] || null,
-      highestBid: highestBid[0] || null,
-    });
-  } catch (err) {
-    console.error('Error fetching market status', err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
   // -----------------------------------------------------------
   // GET /api/journals/:journalId/market/status
   // Returns:
@@ -1238,15 +1209,12 @@ router.get('/api/journals/:journalId/market/status', async (req, res) => {
           await q(
             `
             UPDATE reviewer_journal_blacklist
-            SET status = 'J_accepted',
-                updated_at = NOW()
+            SET status = 'J_accepted'
             WHERE id = ?
             `,
             [proposalId]
           );
 
-          // TODO: send email to reviewer:
-          //  "Journal has accepted; proposal is pending your decision."
           console.log(
             "[MAIL:journal_accept_pending] Would notify reviewer",
             proposal.reviewer_id,
@@ -1262,15 +1230,22 @@ router.get('/api/journals/:journalId/market/status', async (req, res) => {
           await q(
             `
             UPDATE reviewer_journal_blacklist
-            SET status = 'active',
-                updated_at = NOW()
+            SET status = 'active'
             WHERE id = ?
             `,
             [proposalId]
           );
 
-          // TODO: send email to *both* parties:
-          //  "Your Alexandria Review contract is now active."
+          // Flip journal to active once a contract becomes active.
+          await q(
+            `
+            UPDATE journals
+            SET status='active', updated_at=NOW()
+            WHERE id=? AND status='draft'
+            `,
+            [journalId]
+          );
+
           console.log(
             "[MAIL:journal_accept_complete] Would notify reviewer",
             proposal.reviewer_id,
@@ -1366,8 +1341,7 @@ router.get('/api/journals/:journalId/market/status', async (req, res) => {
           `
           UPDATE reviewer_journal_blacklist
           SET status = ?,
-              status_reason = ?,
-              updated_at = NOW()
+              status_reason = ?
           WHERE id = ?
           `,
           [newStatus, newReason, proposalId]

@@ -1076,27 +1076,28 @@ router.post(
         });
       }
 
-      // Transitions
+            // Transitions
       if (status === "pending") {
         // First vote: Reviewer accepts
         await q(
           `
           UPDATE reviewer_journal_blacklist
-          SET status = 'R_accept'
+          SET status = 'R_accepted'
           WHERE id = ?
           `,
           [proposalId]
         );
+
         // TODO: send email to journal: "Reviewer accepted, waiting on you."
         return res.json({
           ok: true,
-          status: "R_accept",
+          status: "R_accepted",
           status_reason,
           message: "You have accepted. Waiting for the journal to decide.",
         });
       }
 
-      if (status === "J_accept") {
+      if (status === "J_accepted") {
         // Second vote: Journal already accepted, so this completes the trade
         await q(
           `
@@ -1106,6 +1107,17 @@ router.post(
           `,
           [proposalId]
         );
+
+        // ✅ NEW: once trade is active, journal is no longer "draft"
+        await q(
+          `
+          UPDATE journals
+          SET status='active', updated_at=NOW()
+          WHERE id = ? AND status='draft'
+          `,
+          [row.journal_id]
+        );
+
         // TODO: send email to both parties: "Contract is now active."
         return res.json({
           ok: true,
@@ -1115,7 +1127,7 @@ router.post(
         });
       }
 
-      if (status === "R_accept") {
+      if (status === "R_accepted") {
         // Already accepted by reviewer
         return res.json({
           ok: true,
@@ -1200,7 +1212,7 @@ router.post(
         });
       }
 
-      if (status === "J_accept") {
+      if (status === "J_accepted") {
         // Journal already accepted; now reviewer rejects → both
         await q(
           `
@@ -1221,7 +1233,7 @@ router.post(
         });
       }
 
-      if (status === "R_accept") {
+      if (status === "R_accepted") {
         // They accepted before; now attempt to reject.
         // Per our agreement: once accepted, we do not allow a “flip”.
         return res.json({

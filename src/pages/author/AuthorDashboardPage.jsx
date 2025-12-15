@@ -220,20 +220,29 @@ export default function AuthorDashboardPage() {
               </div>
             )}
 
-          <div className="flex justify-center mt-6">
-          <button
-            onClick={() => navigate("/")}
-            className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
-          >
-            Return to Main Menu
-          </button>
-          <button
-            onClick={disconnectWallet}
-            className="ml-3 py-2 px-4 bg-gray-200 hover:bg-gray-300 text-gray-900 rounded-lg"
-          >
-            Disconnect Wallet
-          </button>
-          </div>
+ <div className="flex justify-center mt-6">
+  <button
+    onClick={() => navigate("/")}
+    className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
+  >
+    Return to Main Menu
+  </button>
+
+  <button
+    onClick={() => navigate("/author/submission")}
+    className="ml-3 py-2 px-4 bg-green-600 hover:bg-green-700 text-white rounded-lg"
+  >
+    Submission Portal
+  </button>
+
+  <button
+    onClick={disconnectWallet}
+    className="ml-3 py-2 px-4 bg-gray-200 hover:bg-gray-300 text-gray-900 rounded-lg"
+  >
+    Disconnect Wallet
+  </button>
+</div>
+
         </>
         ) : (
           // Error state — one button back to Main Page
