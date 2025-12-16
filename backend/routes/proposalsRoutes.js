@@ -45,6 +45,15 @@ export default function proposalsRouter(db, deps = {}) {
     );
   }
 
+
+  async function getBlacklistIds(blacklistId) {
+    const rows = await q(
+      `SELECT reviewer_id, journal_id FROM reviewer_journal_blacklist WHERE id = ? LIMIT 1`,
+      [blacklistId]
+    );
+    return rows[0] || null;
+  }
+
   // Ensure there is a contract row when a proposal becomes ACTIVE
   async function ensureContractFromBlacklist(blacklistId) {
     // Look up the proposal row
@@ -341,6 +350,17 @@ export default function proposalsRouter(db, deps = {}) {
         [row.id]
       );
 
+      const ids = await getBlacklistIds(row.id);
+      if (ids?.journal_id) {
+        const r = await q(
+          `UPDATE journals
+           SET status='active', updated_at=NOW()
+           WHERE id = ?`,
+          [ids.journal_id]
+        );
+        console.log("[JOURNAL STATUS FLIP] affectedRows=", r.affectedRows, "journalId=", ids.journal_id);
+      }
+
       // Contract + token cleanup
       await ensureContractFromBlacklist(row.id);
       await clearReviewerTokens(row.id);
@@ -462,6 +482,17 @@ export default function proposalsRouter(db, deps = {}) {
       `,
         [row.id]
       );
+
+      const ids = await getBlacklistIds(row.id);
+      if (ids?.journal_id) {
+        const r = await q(
+          `UPDATE journals
+           SET status='active', updated_at=NOW()
+           WHERE id = ?`,
+          [ids.journal_id]
+        );
+        console.log("[JOURNAL STATUS FLIP] affectedRows=", r.affectedRows, "journalId=", ids.journal_id);
+      }
 
       // Contract + token cleanup
       await ensureContractFromBlacklist(row.id);
