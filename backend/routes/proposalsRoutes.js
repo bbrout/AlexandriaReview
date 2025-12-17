@@ -54,64 +54,219 @@ export default function proposalsRouter(db, deps = {}) {
     return rows[0] || null;
   }
 
+  function normStr(v) {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s === "" ? null : s;
+}
+
+function uniq5(arr) {
+  const out = [];
+  const seen = new Set();
+  for (const x of arr || []) {
+    const s = normStr(x);
+    if (!s) continue;
+    if (seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+function extractSections(row) {
+  return uniq5([
+    row?.section_code1,
+    row?.section_code2,
+    row?.section_code3,
+    row?.section_code4,
+    row?.section_code5,
+  ]);
+}
+
+function computeContractCategories(revTerms, jourTerms) {
+  const classR = normStr(revTerms?.class_code);
+  const classJ = normStr(jourTerms?.class_code);
+  if (!classR || !classJ || classR !== classJ) {
+    throw new Error("category_mismatch_class");
+  }
+
+  const divR = normStr(revTerms?.division_code);
+  const divJ = normStr(jourTerms?.division_code);
+
+  // allow broad-vs-specific, but not conflicting specific-vs-specific
+  if (divR && divJ && divR !== divJ) {
+    throw new Error("category_mismatch_division");
+  }
+  const division = divR || divJ || null;
+
+  const secR = extractSections(revTerms);
+  const secJ = extractSections(jourTerms);
+
+  let section_codes = [];
+  if (secR.length && secJ.length) {
+    const setJ = new Set(secJ);
+    section_codes = secR.filter((s) => setJ.has(s));
+  } else if (secR.length) {
+    section_codes = secR.slice();
+  } else if (secJ.length) {
+    section_codes = secJ.slice();
+  } else {
+    section_codes = [];
+  }
+
+  section_codes = uniq5(section_codes);
+
+  return { class_code: classR, division_code: division, section_codes };
+}
+
+async function writeContractCategoriesJson(q, contractId, payload) {
+  await q(
+    `UPDATE reviewer_journal_contracts
+     SET categories_json = ?, updated_at = NOW()
+     WHERE id = ?`,
+    [JSON.stringify(payload), contractId]
+  );
+}
+
+async function loadLatestReviewerTerms(q, reviewerId) {
+  // NOTE: if your reviewer_terms table uses version, change ORDER BY accordingly
+  const rows = await q(
+    `SELECT class_code, division_code,
+            section_code1, section_code2, section_code3, section_code4, section_code5,
+            id, created_at
+     FROM reviewer_terms
+     WHERE reviewer_id = ?
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [reviewerId]
+  );
+  return rows[0] || null;
+}
+
+async function loadLatestJournalTerms(q, journalId) {
+  const rows = await q(
+    `SELECT class_code, division_code,
+            section_code1, section_code2, section_code3, section_code4, section_code5,
+            id, version, created_at
+     FROM journal_terms
+     WHERE journal_id = ?
+     ORDER BY version DESC, id DESC
+     LIMIT 1`,
+    [journalId]
+  );
+  return rows[0] || null;
+}
+
+
   // Ensure there is a contract row when a proposal becomes ACTIVE
-  async function ensureContractFromBlacklist(blacklistId) {
-    // Look up the proposal row
-    const rows = await q(
-      `
-      SELECT reviewer_id, journal_id, agreed_percent
-      FROM reviewer_journal_blacklist
-      WHERE id = ?
-      LIMIT 1
+async function ensureContractFromBlacklist(blacklistId) {
+  // Look up the proposal row
+  const rows = await q(
+    `
+    SELECT reviewer_id, journal_id, agreed_percent
+    FROM reviewer_journal_blacklist
+    WHERE id = ?
+    LIMIT 1
     `,
-      [blacklistId]
-    );
-    if (!rows.length) return;
-    const row = rows[0];
+    [blacklistId]
+  );
+  if (!rows.length) return;
 
-    // See if we already have a contract for this blacklist entry
-    const existing = await q(
-      `
-      SELECT id, contract_status
-      FROM reviewer_journal_contracts
-      WHERE created_from_blacklist_id = ?
-      LIMIT 1
+  const bl = rows[0];
+
+  // See if we already have a contract for this blacklist entry
+  const existing = await q(
+    `
+    SELECT id, contract_status
+    FROM reviewer_journal_contracts
+    WHERE created_from_blacklist_id = ?
+    LIMIT 1
     `,
-      [blacklistId]
-    );
+    [blacklistId]
+  );
 
-    if (existing.length) {
-      // If it exists but is not active, re-activate it
-      if (existing[0].contract_status !== "active") {
-        await q(
-          `
-          UPDATE reviewer_journal_contracts
-          SET contract_status = 'active',
-              ended_at = NULL,
-              last_status_at = NOW()
-          WHERE id = ?
+  let contractId = null;
+
+  if (existing.length) {
+    contractId = existing[0].id;
+
+    // If it exists but is not active, re-activate it
+    if (existing[0].contract_status !== "active") {
+      await q(
+        `
+        UPDATE reviewer_journal_contracts
+        SET contract_status = 'active',
+            ended_at = NULL,
+            updated_at = NOW()
+        WHERE id = ?
         `,
-          [existing[0].id]
-        );
-      }
-      return;
+        [contractId]
+      );
     }
-
+  } else {
     // First time this pair becomes active: insert a new contract
-    await q(
+    const result = await q(
       `
       INSERT INTO reviewer_journal_contracts (
         reviewer_id,
         journal_id,
         agreed_percent,
         contract_status,
-        created_from_blacklist_id
+        created_from_blacklist_id,
+        created_at,
+        updated_at
       )
-      VALUES (?, ?, ?, 'active', ?)
-    `,
-      [row.reviewer_id, row.journal_id, row.agreed_percent, blacklistId]
+      VALUES (?, ?, ?, 'active', ?, NOW(), NOW())
+      `,
+      [bl.reviewer_id, bl.journal_id, bl.agreed_percent, blacklistId]
     );
+
+    // mysql2 callback-style returns an OkPacket here
+    contractId = result?.insertId || null;
   }
+
+  // Now compute + persist categories_json (this is the important missing piece)
+  if (!contractId) return;
+
+  try {
+    const revTerms = await loadLatestReviewerTerms(q, bl.reviewer_id);
+    const jourTerms = await loadLatestJournalTerms(q, bl.journal_id);
+
+    if (!revTerms || !jourTerms) {
+      console.warn(
+        "[contracts] Missing terms; cannot write categories_json",
+        { blacklistId, reviewerId: bl.reviewer_id, journalId: bl.journal_id }
+      );
+      return;
+    }
+
+    const cats = computeContractCategories(revTerms, jourTerms);
+
+    const payload = {
+      ...cats,
+      source: "proposalsRoutes.ensureContractFromBlacklist",
+      reviewer_terms_id: revTerms.id || null,
+      journal_terms_id: jourTerms.id || null,
+      computed_at: new Date().toISOString(),
+    };
+
+    await writeContractCategoriesJson(q, contractId, payload);
+
+    console.log("[contracts] categories_json updated", {
+      contractId,
+      blacklistId,
+      ...cats,
+    });
+  } catch (e) {
+    console.warn("[contracts] Failed to compute/write categories_json", {
+      blacklistId,
+      contractId,
+      err: e?.message || String(e),
+    });
+  }
+}
+
 
   // Simple HTML response: message + Close button only
   function sendHtml(res, message) {

@@ -24,6 +24,7 @@ import reviewerRouter from './routes/reviewerRoutes.js';
 import deweyRouter from "./routes/deweyRoutes.js";
 import reviewerJournalMarketRoutes from "./routes/reviewerJournalMarketRoutes.js";
 import proposalsRouter from "./routes/proposalsRoutes.js";
+import authorMarketRouter from "./routes/authorMarketRoutes.js";
 
 // ...
 
@@ -201,6 +202,7 @@ app.use('/api', reviewerRouter(db, deps));
 app.use("/api/dewey", deweyRouter(db));
 app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
 app.use("/api/proposals", proposalsRouter(db, { sendMail, BASE_URL }));
+app.use("/api/author", authorMarketRouter(db));
 
 app.get("/api/__whoami", (req, res) => {
   res.json({

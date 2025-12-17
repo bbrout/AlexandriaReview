@@ -135,7 +135,7 @@ export default function AuthorMarketPage() {
 
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
-                onClick={() => alert("Browse Market (placeholder)")}
+                onClick={() => navigate("/author/browse-market")}
                 className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg"
               >
                 Browse the Market
