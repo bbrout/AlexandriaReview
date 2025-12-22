@@ -25,6 +25,7 @@ import deweyRouter from "./routes/deweyRoutes.js";
 import reviewerJournalMarketRoutes from "./routes/reviewerJournalMarketRoutes.js";
 import proposalsRouter from "./routes/proposalsRoutes.js";
 import authorMarketRouter from "./routes/authorMarketRoutes.js";
+import authorSubmissionsRouter from "./routes/authorSubmissionsRoutes.js";
 
 // ...
 
@@ -111,8 +112,46 @@ app.use((req, _res, next) => {
 });
 
 // parsers
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// single debug logger (no duplicates)
+app.use((req, _res, next) => {
+  if (process.env.DEBUG_API === "1") {
+    if (req.method === "OPTIONS") {
+      console.log(
+        "[PREFLIGHT]",
+        req.method,
+        req.url,
+        "Origin=",
+        req.headers.origin,
+        "ACR-Method=",
+        req.headers["access-control-request-method"],
+        "ACR-Headers=",
+        req.headers["access-control-request-headers"]
+      );
+    } else {
+      console.log(
+        "[REQ]",
+        req.method,
+        req.url,
+        "Origin=",
+        req.headers.origin || ""
+      );
+    }
+  }
+  next();
+});
+
+// parsers (skip multipart/form-data so uploads don't get parsed as JSON)
+app.use((req, res, next) => {
+  const ct = req.headers["content-type"] || "";
+  if (ct.startsWith("multipart/form-data")) return next();
+  return express.json({ limit: "50mb" })(req, res, next);
+});
+
+app.use((req, res, next) => {
+  const ct = req.headers["content-type"] || "";
+  if (ct.startsWith("multipart/form-data")) return next();
+  return express.urlencoded({ extended: true, limit: "50mb" })(req, res, next);
+});
 
 if (DEBUG) app.use((req, _res, next) => { console.log('[REQ]', req.method, req.url); next(); });
 
@@ -203,6 +242,7 @@ app.use("/api/dewey", deweyRouter(db));
 app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
 app.use("/api/proposals", proposalsRouter(db, { sendMail, BASE_URL }));
 app.use("/api/author", authorMarketRouter(db));
+app.use("/api/author/submissions", authorSubmissionsRouter(db));
 
 app.get("/api/__whoami", (req, res) => {
   res.json({

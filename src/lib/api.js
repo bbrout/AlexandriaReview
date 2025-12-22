@@ -2,32 +2,55 @@
 export const API_BASE = import.meta.env.VITE_API_BASE || "";
 
 /** Low-level fetch that always includes session cookies */
-export const api = (path, init = {}) =>
-  fetch(`${API_BASE}${path}`, {
+export const api = (path, init = {}) => {
+  const headers = { ...(init.headers || {}) };
+
+  // If body is FormData, DO NOT set Content-Type (browser will set boundary)
+  const isFormData =
+    typeof FormData !== "undefined" && init.body instanceof FormData;
+
+  if (!isFormData) {
+    // Only default JSON if caller didn't already set it
+    if (!headers["Content-Type"] && !headers["content-type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+  } else {
+    // Ensure we didn't accidentally set it
+    delete headers["Content-Type"];
+    delete headers["content-type"];
+  }
+
+  return fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
-    credentials: 'include', // send session cookie (ARSESS)
+    headers,
+    credentials: "include",
   });
+};
+
+export async function apiForm(path, formData, opts = {}) {
+  const res = await fetch(API_BASE + path, {
+    method: "POST",
+    body: formData,
+    credentials: "include",
+    ...opts,
+    headers: {
+      ...(opts.headers || {}), // DO NOT set Content-Type here
+    },
+  });
+
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch {}
+  return { ok: res.ok, status: res.status, json, text };
+}
 
 export async function apiJson(path, opts = {}) {
   const url = `${API_BASE}${path}`;
-
-  const {
-    body,
-    headers,
-    method,
-    ...rest
-  } = opts || {};
+  const { body, headers, method, ...rest } = opts || {};
 
   let finalBody = body;
-
-  // 💡 If the caller passes an object, always JSON.stringify it.
   if (body !== undefined && body !== null) {
-    if (typeof body === "string") {
-      finalBody = body; // assume caller already stringified
-    } else {
-      finalBody = JSON.stringify(body);
-    }
+    finalBody = (typeof body === "string") ? body : JSON.stringify(body);
   }
 
   const res = await fetch(url, {
@@ -42,12 +65,6 @@ export async function apiJson(path, opts = {}) {
   });
 
   let json = null;
-  try {
-    json = await res.json();
-  } catch {
-    // no JSON in response body
-  }
-
+  try { json = await res.json(); } catch {}
   return { ok: res.ok, status: res.status, json };
 }
-

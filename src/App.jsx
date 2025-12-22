@@ -14,6 +14,7 @@ const AuthorSubmissionPage   = lazy(() => import("./pages/author/AuthorSubmissio
 const AuthorMarketPage       = lazy(() => import("./pages/author/AuthorMarketPage.jsx"));
 const AuthorManageSubmissions= lazy(() => import("./pages/author/AuthorManageSubmissions.jsx"));
 const AuthorBrowseMarket     = lazy(() => import("./pages/author/AuthorBrowseMarket"));
+const AuthorSubmissionUpload = lazy(() => import("./pages/author/AuthorSubmissionUpload.jsx"));
 
 // Reviewer
 const ReviewerLandingPage     = lazy(() => import("./pages/reviewer/ReviewerLandingPage.jsx"));
@@ -79,6 +80,7 @@ export default function App() {
             <Route path="/author/market" element={<AuthorMarketPage />} />
             <Route path="/author/manage-submissions" element={<AuthorManageSubmissions />} />
             <Route path="/author/browse-market" element={<AuthorBrowseMarket />} />
+            <Route path="/author/submission-upload" element={<AuthorSubmissionUpload />} />
 
             {/* Reviewer */}
             <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />

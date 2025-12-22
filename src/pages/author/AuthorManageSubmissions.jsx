@@ -133,6 +133,12 @@ export default function AuthorManageSubmissions() {
 
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
+                onClick={() => navigate("/author/submission-upload")}
+                className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
+              >
+                Upload Submission
+              </button>
+              <button
                 onClick={() => navigate("/author/submission")}
                 className="py-2 px-4 bg-green-600 hover:bg-green-700 text-white rounded-lg"
               >
