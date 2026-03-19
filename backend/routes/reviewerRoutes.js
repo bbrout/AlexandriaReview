@@ -1259,7 +1259,295 @@ router.post(
   }
 );
 
+// --- The revuewer author market code starts here for routers
 
+  // --- GET /api/reviewer/author-market/ask -------------------------------
+  router.get("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      const rows = await q(
+        `SELECT
+           reviewer_id,
+           starting_ask_eth,
+           max_gas_price_gwei,
+           turnaround_days,
+           max_revisions,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5,
+           created_at,
+           updated_at
+         FROM reviewer_author_asks
+         WHERE reviewer_id = ?
+         LIMIT 1`,
+        [reviewerId]
+      );
+
+      if (!rows.length) {
+        return res.json({ ok: true, inMarket: false, ask: null });
+      }
+
+      return res.json({
+        ok: true,
+        inMarket: true,
+        ask: rows[0],
+      });
+    } catch (e) {
+      console.error("GET /reviewer/author-market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // --- POST /api/reviewer/author-market/ask ------------------------------
+  // Publish latest reviewer_terms into reviewer_author_asks
+  router.post("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+
+      const termsRows = await q(
+        `SELECT
+           starting_ask_eth,
+           max_gas_price_gwei,
+           turnaround_days,
+           max_revisions,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM reviewer_terms
+         WHERE reviewer_id = ?
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+        [reviewerId]
+      );
+
+      if (!termsRows.length) {
+        return res.status(400).json({
+          ok: false,
+          error: "no_terms_found",
+          message: "This reviewer has no terms defined yet.",
+        });
+      }
+
+      const t = termsRows[0];
+
+      // One active ask per reviewer: replace existing
+      await q(`DELETE FROM reviewer_author_asks WHERE reviewer_id = ?`, [reviewerId]);
+
+      await q(
+        `INSERT INTO reviewer_author_asks (
+           reviewer_id,
+           starting_ask_eth,
+           max_gas_price_gwei,
+           turnaround_days,
+           max_revisions,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5,
+           created_at,
+           updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+        [
+          reviewerId,
+          t.starting_ask_eth,
+          t.max_gas_price_gwei,
+          t.turnaround_days,
+          t.max_revisions,
+          t.class_code,
+          t.division_code,
+          t.section_code1,
+          t.section_code2,
+          t.section_code3,
+          t.section_code4,
+          t.section_code5,
+        ]
+      );
+
+      return res.json({ ok: true });
+    } catch (e) {
+      console.error("POST /reviewer/author-market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // --- PUT /api/reviewer/author-market/ask -------------------------------
+  router.put("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+      const ask = Number(req.body?.starting_ask_eth);
+
+      if (!Number.isFinite(ask) || ask <= 0) {
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_starting_ask_eth",
+        });
+      }
+
+      const result = await q(
+        `UPDATE reviewer_author_asks
+         SET starting_ask_eth = ?, updated_at = NOW()
+         WHERE reviewer_id = ?`,
+        [ask, reviewerId]
+      );
+
+      if (!result.affectedRows) {
+        return res.status(404).json({
+          ok: false,
+          error: "no_author_market_ask",
+        });
+      }
+
+      return res.json({ ok: true, starting_ask_eth: ask });
+    } catch (e) {
+      console.error("PUT /reviewer/author-market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // --- DELETE /api/reviewer/author-market/ask ----------------------------
+  router.delete("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+
+      const result = await q(
+        `DELETE FROM reviewer_author_asks WHERE reviewer_id = ?`,
+        [reviewerId]
+      );
+
+      if (!result.affectedRows) {
+        return res.status(404).json({
+          ok: false,
+          error: "no_author_market_ask",
+          message: "No active reviewer author-market ask found to delete.",
+        });
+      }
+
+      return res.json({
+        ok: true,
+        message: "You have been withdrawn from the author market.",
+      });
+    } catch (e) {
+      console.error("DELETE /reviewer/author-market/ask error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
+
+  // --- GET /api/reviewer/author-market/view ------------------------------
+  router.get("/reviewer/author-market/view", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+
+      // Current ask (if any)
+      const askRows = await q(
+        `SELECT
+           reviewer_id,
+           starting_ask_eth,
+           max_gas_price_gwei,
+           turnaround_days,
+           max_revisions,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5,
+           created_at
+         FROM reviewer_author_asks
+         WHERE reviewer_id = ?
+         LIMIT 1`,
+        [reviewerId]
+      );
+
+      const actorAsk = askRows[0] || null;
+      const actorInMarket = !!actorAsk;
+
+      // If not in market yet, use latest reviewer terms as subject context
+      let subjectContext = actorAsk;
+      if (!subjectContext) {
+        const termRows = await q(
+          `SELECT
+             class_code,
+             division_code,
+             section_code1,
+             section_code2,
+             section_code3,
+             section_code4,
+             section_code5
+           FROM reviewer_terms
+           WHERE reviewer_id = ?
+           ORDER BY version DESC, id DESC
+           LIMIT 1`,
+          [reviewerId]
+        );
+        subjectContext = termRows[0] || null;
+      }
+
+      // All author bids
+      const bidRows = await q(
+        `SELECT
+           arb.id,
+           arb.author_id,
+           arb.submission_id,
+           arb.bid_eth,
+           arb.max_gas_price_gwei,
+           arb.class_code,
+           arb.division_code,
+           arb.section_code,
+           arb.created_at
+         FROM author_reviewer_bids arb`
+      );
+
+      let compatibleBids = bidRows;
+      if (subjectContext) {
+        compatibleBids = bidRows.filter((row) =>
+          reviewerAskMatchesAuthorBid(subjectContext, row)
+        );
+      }
+
+      let highestBidEth = null;
+      for (const row of compatibleBids) {
+        const bid = row.bid_eth != null ? Number(row.bid_eth) : null;
+        if (bid == null || !Number.isFinite(bid)) continue;
+        if (highestBidEth === null || bid > highestBidEth) {
+          highestBidEth = bid;
+        }
+      }
+
+      const actorAskEth =
+        actorAsk && actorAsk.starting_ask_eth != null
+          ? Number(actorAsk.starting_ask_eth)
+          : null;
+
+      const actorInTheMoney =
+        actorInMarket &&
+        actorAskEth !== null &&
+        highestBidEth !== null &&
+        actorAskEth <= highestBidEth;
+
+      return res.json({
+        ok: true,
+        actorInMarket,
+        actorAskEth,
+        highestBidEth,
+        actorInTheMoney,
+      });
+    } catch (e) {
+      console.error("GET /reviewer/author-market/view error:", e);
+      return res.status(500).json({ ok: false, error: "server_error" });
+    }
+  });
 
   return router;
 }
