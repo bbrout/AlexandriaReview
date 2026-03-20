@@ -9,6 +9,50 @@ export default function authorMarketRouter(db) {
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
 
+const normStr = (v) => {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s === "" ? null : s;
+};
+
+const extractSections = (row) => {
+  const raw = [
+    row.section_code1,
+    row.section_code2,
+    row.section_code3,
+    row.section_code4,
+    row.section_code5,
+  ];
+  const set = new Set();
+  for (const v of raw) {
+    const s = normStr(v);
+    if (s) set.add(s);
+  }
+  return set;
+};
+
+function reviewerAskMatchesSubmission(reviewerAsk, submission) {
+  const classR = normStr(reviewerAsk.class_code);
+  const classS = normStr(submission.class_code);
+  if (!classR || !classS || classR !== classS) return false;
+
+  const divR = normStr(reviewerAsk.division_code);
+  const divS = normStr(submission.division_code);
+  if (!divR || !divS || divR !== divS) return false;
+
+  const subSection = normStr(submission.section_code);
+
+  // No submission section chosen: division-level match is enough
+  if (!subSection) return true;
+
+  const askSections = extractSections(reviewerAsk);
+
+  // No reviewer sections means reviewer covers all sections in division
+  if (askSections.size === 0) return true;
+
+  return askSections.has(subSection);
+}
+
   // GET /api/author/market/browse?class_code=500&division_code=520&section_code=523
   router.get("/market/browse", async (req, res) => {
     try {
@@ -84,6 +128,334 @@ export default function authorMarketRouter(db) {
       return res.status(500).json({ ok: false, error: "server_error" });
     }
   });
+
+  // GET current author bid
+router.get("/reviewer-market/bid", async (req, res) => {
+  try {
+    const wallet = String(req.query.wallet || "").trim().toLowerCase();
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+
+    const authors = await q(
+      `SELECT id, wallet, orcid_id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+
+    const author = authors[0];
+
+    const rows = await q(
+      `SELECT
+         id,
+         author_id,
+         submission_id,
+         bid_eth,
+         max_gas_price_gwei,
+         class_code,
+         division_code,
+         section_code,
+         created_at,
+         updated_at
+       FROM author_reviewer_bids
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (!rows.length) {
+      return res.json({ ok: true, inMarket: false, bid: null });
+    }
+
+    return res.json({ ok: true, inMarket: true, bid: rows[0] });
+  } catch (e) {
+    console.error("GET /author/reviewer-market/bid error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+// POST publish author bid from submission
+router.post("/reviewer-market/bid", async (req, res) => {
+  try {
+    const wallet = String(req.body.wallet || "").trim().toLowerCase();
+    const bidEth = Number(req.body.bid_eth);
+    const maxGas = req.body.max_gas_price_gwei != null
+      ? Number(req.body.max_gas_price_gwei)
+      : 50.0;
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+    if (!Number.isFinite(bidEth) || bidEth <= 0) {
+      return res.status(400).json({ ok: false, error: "invalid_bid_eth" });
+    }
+    if (!Number.isFinite(maxGas) || maxGas <= 0) {
+      return res.status(400).json({ ok: false, error: "invalid_max_gas_price_gwei" });
+    }
+
+    const authors = await q(
+      `SELECT id, wallet, orcid_id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+    const author = authors[0];
+
+    const submissions = await q(
+      `SELECT
+         id,
+         author_id,
+         class_code,
+         division_code,
+         section_code,
+         status
+       FROM submissions
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+    if (!submissions.length) {
+      return res.status(404).json({ ok: false, error: "submission_not_found" });
+    }
+
+    const submission = submissions[0];
+
+    // One bid per submission: replace if somehow present
+    await q(`DELETE FROM author_reviewer_bids WHERE submission_id = ?`, [submission.id]);
+
+    const result = await q(
+      `INSERT INTO author_reviewer_bids (
+         author_id,
+         submission_id,
+         bid_eth,
+         max_gas_price_gwei,
+         class_code,
+         division_code,
+         section_code,
+         created_at,
+         updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [
+        author.id,
+        submission.id,
+        bidEth,
+        maxGas,
+        submission.class_code,
+        submission.division_code,
+        submission.section_code || null,
+      ]
+    );
+
+    return res.json({
+      ok: true,
+      bid_id: result.insertId,
+    });
+  } catch (e) {
+    console.error("POST /author/reviewer-market/bid error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+// PUT update bid amount
+router.put("/reviewer-market/bid", async (req, res) => {
+  try {
+    const wallet = String(req.body.wallet || "").trim().toLowerCase();
+    const bidEth = Number(req.body.bid_eth);
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+    if (!Number.isFinite(bidEth) || bidEth <= 0) {
+      return res.status(400).json({ ok: false, error: "invalid_bid_eth" });
+    }
+
+    const authors = await q(
+      `SELECT id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+    const author = authors[0];
+
+    const result = await q(
+      `UPDATE author_reviewer_bids
+       SET bid_eth = ?, updated_at = NOW()
+       WHERE author_id = ?`,
+      [bidEth, author.id]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({ ok: false, error: "no_author_bid_found" });
+    }
+
+    return res.json({ ok: true, bid_eth: bidEth });
+  } catch (e) {
+    console.error("PUT /author/reviewer-market/bid error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+// DELETE withdraw bid
+router.delete("/reviewer-market/bid", async (req, res) => {
+  try {
+    const wallet = String(req.query.wallet || "").trim().toLowerCase();
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+
+    const authors = await q(
+      `SELECT id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+    const author = authors[0];
+
+    const result = await q(
+      `DELETE FROM author_reviewer_bids
+       WHERE author_id = ?`,
+      [author.id]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({ ok: false, error: "no_author_bid_found" });
+    }
+
+    return res.json({ ok: true, message: "Bid withdrawn." });
+  } catch (e) {
+    console.error("DELETE /author/reviewer-market/bid error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+// GET market view for author side
+router.get("/reviewer-market/view", async (req, res) => {
+  try {
+    const wallet = String(req.query.wallet || "").trim().toLowerCase();
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+
+    const authors = await q(
+      `SELECT id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+    const author = authors[0];
+
+    const submissions = await q(
+      `SELECT
+         id,
+         author_id,
+         class_code,
+         division_code,
+         section_code,
+         status
+       FROM submissions
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+    if (!submissions.length) {
+      return res.status(404).json({ ok: false, error: "submission_not_found" });
+    }
+    const submission = submissions[0];
+
+    const bidRows = await q(
+      `SELECT
+         author_id,
+         submission_id,
+         bid_eth,
+         max_gas_price_gwei,
+         class_code,
+         division_code,
+         section_code,
+         created_at
+       FROM author_reviewer_bids
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+    const actorBid = bidRows[0] || null;
+    const actorInMarket = !!actorBid;
+
+    const askRows = await q(
+      `SELECT
+         reviewer_id,
+         starting_ask_eth,
+         max_gas_price_gwei,
+         turnaround_days,
+         max_revisions,
+         class_code,
+         division_code,
+         section_code1,
+         section_code2,
+         section_code3,
+         section_code4,
+         section_code5,
+         created_at
+       FROM reviewer_author_asks`
+    );
+
+    const compatibleAsks = askRows.filter((row) =>
+      reviewerAskMatchesSubmission(row, submission)
+    );
+
+    let lowestAskEth = null;
+    for (const row of compatibleAsks) {
+      const ask = row.starting_ask_eth != null ? Number(row.starting_ask_eth) : null;
+      if (ask == null || !Number.isFinite(ask)) continue;
+      if (lowestAskEth === null || ask < lowestAskEth) {
+        lowestAskEth = ask;
+      }
+    }
+
+    const actorBidEth =
+      actorBid && actorBid.bid_eth != null
+        ? Number(actorBid.bid_eth)
+        : null;
+
+    const actorInTheMoney =
+      actorInMarket &&
+      actorBidEth !== null &&
+      lowestAskEth !== null &&
+      actorBidEth >= lowestAskEth;
+
+    return res.json({
+      ok: true,
+      actorInMarket,
+      actorBidEth,
+      lowestAskEth,
+      actorInTheMoney,
+    });
+  } catch (e) {
+    console.error("GET /author/reviewer-market/view error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
 
   return router;
 }
