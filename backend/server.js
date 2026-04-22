@@ -17,6 +17,7 @@ import crypto from 'crypto';
 import fetch from 'node-fetch';
 
 // routers
+import authorRoutes from "./routes/authorRoutes.js";
 import libraryAuthRouter from './routes/libraryAuth.js';
 import libraryAdminRouter from './routes/libraryAdmin.js';
 import journalsRouter from './routes/journals.js';
@@ -26,7 +27,7 @@ import reviewerJournalMarketRoutes from "./routes/reviewerJournalMarketRoutes.js
 import proposalsRouter from "./routes/proposalsRoutes.js";
 import authorMarketRouter from "./routes/authorMarketRoutes.js";
 import authorSubmissionsRouter from "./routes/authorSubmissionsRoutes.js";
-
+import authorEscrowRoutes from "./routes/authorEscrowRoutes.js";
 // ...
 
 console.log("[SERVER] Starting Alexandria API server");
@@ -229,10 +230,14 @@ app.get('/api/debug/session', (req, res) => {
   res.json(info);
 });
 
+// ===== Escrow Routes
+
+app.use(authorEscrowRoutes(db));
 
 // ===== routers (mount after db & sessions) =====
 const deps = { sendMail, BASE_URL };
 
+app.use(authorRoutes(db));
 app.use('/api/journals', journalsRouter(db, { sendMail, BASE_URL }));
 app.use('/api/libraries', libraryAdminRouter(db));
 app.use('/api/library-auth', libraryAuthRouter(db, deps));
@@ -326,19 +331,32 @@ app.post('/api/orcid/exchange', async (req, res) => {
     const lowerWallet = String(wallet).toLowerCase();
     dbg.db_insert_attempted = true;
 
-    db.query(
-      `INSERT INTO authors (wallet, orcid_id, date_registered)
-       SELECT ?, ?, NOW() FROM DUAL
-       WHERE NOT EXISTS (SELECT 1 FROM authors WHERE wallet = ?)`,
-      [lowerWallet, orcidId, lowerWallet],
-      (err, result) => {
-        if (err) return res.status(500).json({ error: 'DB error', debug: dbg });
-        dbg.db_affected_rows = result?.affectedRows || 0;
-        dbg.created = dbg.db_affected_rows > 0;
-        if (process.env.BACKEND_DEBUG === '1') console.log('[DEBUG] ORCID linked OK:', { wallet: lowerWallet, orcidId, created: dbg.created });
-        return res.json({ ok: true, created: dbg.created, orcid_id: orcidId, debug: dbg });
-      }
-    );
+      db.query(
+        `INSERT INTO authors (wallet, orcid_id, date_registered)
+         VALUES (?, ?, NOW())
+         ON DUPLICATE KEY UPDATE
+           orcid_id = VALUES(orcid_id)`,
+        [lowerWallet, orcidId],
+        (err, result) => {
+          if (err) return res.status(500).json({ error: 'DB error', debug: dbg });
+          dbg.db_affected_rows = result?.affectedRows || 0;
+          dbg.created = result?.affectedRows === 1;
+          if (process.env.BACKEND_DEBUG === '1') {
+            console.log('[DEBUG] ORCID linked OK:', {
+              wallet: lowerWallet,
+              orcidId,
+              affectedRows: result?.affectedRows || 0,
+            });
+          }
+          return res.json({
+            ok: true,
+            created: dbg.created,
+            orcid_id: orcidId,
+            debug: dbg,
+          });
+        }
+      );
+
   } catch (e) {
     console.error('Server error in /api/orcid/exchange:', e);
     return res.status(500).json({ error: 'server error' });

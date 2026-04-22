@@ -3,7 +3,7 @@
 --
 -- Host: s2934.can1.stableserver.net    Database: alexandr_alexandria
 -- ------------------------------------------------------
--- Server version	10.6.24-MariaDB
+-- Server version	10.6.25-MariaDB
 
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
@@ -63,6 +63,33 @@ CREATE TABLE `author_bids` (
   CONSTRAINT `fk_author_bids_journal` FOREIGN KEY (`journal_id`) REFERENCES `journals` (`id`) ON UPDATE CASCADE,
   CONSTRAINT `fk_author_bids_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_reviewer_bids`
+--
+
+DROP TABLE IF EXISTS `author_reviewer_bids`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_reviewer_bids` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `author_id` int(10) unsigned NOT NULL,
+  `submission_id` bigint(20) unsigned NOT NULL,
+  `bid_eth` decimal(18,8) NOT NULL,
+  `max_gas_price_gwei` decimal(10,2) DEFAULT 50.00,
+  `class_code` varchar(16) NOT NULL,
+  `division_code` varchar(16) NOT NULL,
+  `section_code` varchar(32) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_author_reviewer_bid_submission` (`submission_id`),
+  KEY `idx_author_reviewer_bid_author` (`author_id`),
+  KEY `idx_author_reviewer_bid_category` (`class_code`,`division_code`,`section_code`),
+  CONSTRAINT `fk_author_reviewer_bid_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_author_reviewer_bid_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -351,6 +378,41 @@ CREATE TABLE `library_accounts` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
+-- Table structure for table `reviewer_author_asks`
+--
+
+DROP TABLE IF EXISTS `reviewer_author_asks`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `reviewer_author_asks` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `reviewer_id` bigint(20) unsigned NOT NULL,
+  `starting_ask_eth` decimal(18,8) NOT NULL,
+  `max_gas_price_gwei` decimal(10,2) DEFAULT 50.00,
+  `turnaround_days` int(10) unsigned NOT NULL,
+  `max_revisions` int(10) unsigned NOT NULL DEFAULT 1,
+  `class_code` varchar(16) NOT NULL,
+  `division_code` varchar(16) NOT NULL,
+  `section_code1` varchar(32) DEFAULT NULL,
+  `section_code2` varchar(32) DEFAULT NULL,
+  `section_code3` varchar(32) DEFAULT NULL,
+  `section_code4` varchar(32) DEFAULT NULL,
+  `section_code5` varchar(32) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_reviewer_author_ask_reviewer` (`reviewer_id`),
+  KEY `idx_reviewer_author_ask_reviewer` (`reviewer_id`),
+  KEY `idx_reviewer_author_ask_class_division` (`class_code`,`division_code`),
+  KEY `idx_reviewer_author_ask_section1` (`section_code1`),
+  KEY `idx_reviewer_author_ask_section2` (`section_code2`),
+  KEY `idx_reviewer_author_ask_section3` (`section_code3`),
+  KEY `idx_reviewer_author_ask_section4` (`section_code4`),
+  KEY `idx_reviewer_author_ask_section5` (`section_code5`)
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
 -- Table structure for table `reviewer_journal_blacklist`
 --
 
@@ -565,4 +627,4 @@ CREATE TABLE `submissions` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2025-12-28  0:57:18
+-- Dump completed on 2026-03-20  3:51:03
