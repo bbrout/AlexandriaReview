@@ -4,7 +4,10 @@ import { Link } from "react-router-dom";
 export default function Header({ showNav = false }) {
   return (
     <header className="w-full bg-white">
-      <div className="max-w-5xl mx-auto flex items-center justify-between p-4">
+      <div
+        className="flex items-center justify-between p-4"
+        style={{ paddingLeft: "1cm", paddingRight: "1rem" }}
+      >
         <Link to="/" className="flex items-center gap-3">
           <img
             src="/AlexandriaReviewLogo.jpg"

@@ -5,6 +5,15 @@ import Decimal from "decimal.js";
 
 dotenv.config();
 
+const DEBUG = process.env.DEBUG_API === "1";
+
+function dlog(...args) {
+  if (DEBUG) {
+    console.log("[ESCROW DEBUG]", ...args);
+  }
+}
+
+
 export default function authorEscrowRoutes(db) {
   const router = express.Router();
 
@@ -55,7 +64,18 @@ export default function authorEscrowRoutes(db) {
   }
 
   function dec(value) {
-    return new Decimal(value ?? "0");
+    if (value === null || value === undefined || value === "") {
+      return new Decimal(0);
+    }
+
+    let v = String(value).trim();
+
+    // Fix ".01" → "0.01"
+    if (v.startsWith(".")) {
+      v = "0" + v;
+    }
+
+    return new Decimal(v);
   }
 
   function toFixed18(value) {
@@ -224,6 +244,13 @@ export default function authorEscrowRoutes(db) {
         transaction_at,
       } = req.body;
 
+dlog("raw body:", req.body);
+dlog("wallet:", wallet);
+dlog("gross_eth:", gross_eth);
+dlog("credit_eth:", credit_eth);
+dlog("gas_eth:", gas_eth);
+
+
       if (!wallet || credit_eth === undefined || credit_eth === null) {
         return res.status(400).json({
           success: false,
@@ -245,6 +272,7 @@ export default function authorEscrowRoutes(db) {
       const oldLocked = latest ? dec(latest.running_locked_eth) : dec(0);
 
       const credit = dec(credit_eth || 0);
+        dlog("parsed credit:", credit.toFixed(18));
 
       if (credit.lte(0)) {
         return res.status(400).json({

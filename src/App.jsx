@@ -2,6 +2,7 @@
 import React, { Suspense, lazy } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, Link } from "react-router-dom";
 import Header from './components/Header.jsx';
+import PageLayout from "./components/PageLayout.jsx";
 
 /** Lazy imports (match your filesystem) **/
 const MainPage               = lazy(() => import("./pages/MainPage.jsx"));
@@ -15,6 +16,7 @@ const AuthorMarketPage       = lazy(() => import("./pages/author/AuthorMarketPag
 const AuthorManageSubmissions= lazy(() => import("./pages/author/AuthorManageSubmissions.jsx"));
 const AuthorBrowseMarket     = lazy(() => import("./pages/author/AuthorBrowseMarket"));
 const AuthorSubmissionUpload = lazy(() => import("./pages/author/AuthorSubmissionUpload.jsx"));
+const AuthorFundingPage      = lazy(() => import("./pages/author/AuthorFundingPage"));
 
 // Reviewer
 const ReviewerLandingPage     = lazy(() => import("./pages/reviewer/ReviewerLandingPage.jsx"));
@@ -67,7 +69,8 @@ export default function App() {
     <BrowserRouter>
       <div className="min-h-screen flex flex-col">
         <Header />
-        <Suspense fallback={<div className="p-8">Loading…</div>}>
+        <PageLayout>
+          <Suspense fallback={<div className="p-8">Loading…</div>}>
           <Routes>
             {/* Home */}
             <Route path="/" element={<MainPage />} />
@@ -82,6 +85,7 @@ export default function App() {
             <Route path="/author/manage-submissions" element={<AuthorManageSubmissions />} />
             <Route path="/author/browse-market" element={<AuthorBrowseMarket />} />
             <Route path="/author/submission-upload" element={<AuthorSubmissionUpload />} />
+            <Route path="/author/funding" element={<AuthorFundingPage />} />
 
             {/* Reviewer */}
             <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />
@@ -120,7 +124,8 @@ export default function App() {
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
-      </div>
+      </PageLayout>
+    </div>
     </BrowserRouter>
   );
 }
