@@ -28,6 +28,8 @@ import proposalsRouter from "./routes/proposalsRoutes.js";
 import authorMarketRouter from "./routes/authorMarketRoutes.js";
 import authorSubmissionsRouter from "./routes/authorSubmissionsRoutes.js";
 import authorEscrowRoutes from "./routes/authorEscrowRoutes.js";
+import authorTermsRoutes from "./routes/authorTermsRoutes.js";
+
 // ...
 
 console.log("[SERVER] Starting Alexandria API server");
@@ -233,7 +235,7 @@ app.get('/api/debug/session', (req, res) => {
 // ===== Escrow Routes
 
 app.use(authorEscrowRoutes(db));
-
+app.use(authorTermsRoutes(db));
 // ===== routers (mount after db & sessions) =====
 const deps = { sendMail, BASE_URL };
 

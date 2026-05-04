@@ -241,6 +241,12 @@ export default function AuthorDashboardPage() {
   >
     Manage Funding
   </button>
+  <button
+    onClick={() => navigate("/author/terms")}
+    className="ml-3 py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg"
+  >
+    Author Terms
+  </button>
 
   <button
     onClick={disconnectWallet}
