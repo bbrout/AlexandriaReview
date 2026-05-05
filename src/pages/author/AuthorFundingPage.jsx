@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { BrowserProvider, Contract, parseEther, formatEther } from "ethers";
 
 const ZERO_ETH = "0.000000000000000000";
 const ESCROW_ADDRESS = import.meta.env.VITE_ESCROW_CONTRACT_ADDRESS;
@@ -243,6 +244,109 @@ export default function AuthorFundingPage() {
       </div>
     );
   }
+
+const submitWithdraw = async () => {
+  try {
+    const amount = withdrawAmount.trim();
+    if (!amount) return alert("Enter an ETH amount to withdraw.");
+    if (!window.ethereum) return alert("MetaMask is required.");
+
+    setBusy(true);
+    setBusyMsg("Preparing withdrawal…");
+
+    const availableWei = parseEther(summary.available_eth || "0");
+    const amountWei = parseEther(amount);
+
+    if (amountWei > availableWei) {
+      throw new Error("Withdrawal exceeds available escrow.");
+    }
+
+    const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    const from = accounts[0].toLowerCase();
+
+    if (from !== wallet.toLowerCase()) {
+      throw new Error("Connected MetaMask wallet does not match signed-in author wallet.");
+    }
+
+    const termsResp = await api(`/api/author/terms/${wallet}`);
+    const termsJson = await termsResp.json();
+    const maxGasEth = termsJson.terms?.max_withdrawal_gas_eth || ZERO_ETH;
+
+    const provider = new BrowserProvider(window.ethereum);
+    const signer = await provider.getSigner();
+
+    const contract = new Contract(
+      ESCROW_ADDRESS,
+      ESCROW_ABI,
+      signer
+    );
+
+    setBusyMsg("Estimating withdrawal gas…");
+
+    const gasEstimate = await contract.withdrawAuthorEscrow.estimateGas(amountWei);
+    const feeData = await provider.getFeeData();
+
+    const gasPrice = feeData.gasPrice || feeData.maxFeePerGas;
+    const estimatedGasEth = formatEther(gasEstimate * gasPrice);
+
+    if (parseEther(estimatedGasEth) > parseEther(maxGasEth)) {
+      throw new Error(`Gas too high. Estimate: ${estimatedGasEth} ETH. Limit: ${maxGasEth} ETH.`);
+    }
+
+    const walletBalance = await provider.getBalance(from);
+
+    if (walletBalance < parseEther(estimatedGasEth)) {
+      throw new Error("Insufficient wallet ETH to pay withdrawal gas.");
+    }
+
+    setBusyMsg("Please confirm withdrawal in MetaMask…");
+
+    const tx = await contract.withdrawAuthorEscrow(amountWei);
+
+    setBusyMsg("Withdrawal submitted. Waiting for confirmation…");
+
+    const receipt = await tx.wait();
+
+    if (receipt.status !== 1) {
+      throw new Error("Withdrawal failed on-chain.");
+    }
+
+    const actualGasEth = formatEther(receipt.gasUsed * receipt.gasPrice);
+
+    setBusyMsg("Recording withdrawal in escrow ledger…");
+
+    const recordResp = await api("/api/author/escrow/withdraw", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        wallet,
+        amount_eth: amount,
+        gas_eth: actualGasEth,
+        tx_hash: receipt.hash,
+        wallet_address: from,
+        notes: "Author Sepolia withdrawal",
+      }),
+    });
+
+    const recordJson = await recordResp.json();
+
+    if (!recordResp.ok) {
+      throw new Error(recordJson.message || "Withdrawal succeeded, but ledger recording failed.");
+    }
+
+    setWithdrawAmount("");
+    await refresh();
+
+    setBusy(false);
+    setBusyMsg("");
+    setSuccessMsg("Withdrawal confirmed and recorded successfully.");
+  } catch (err) {
+    console.error(err);
+    setBusy(false);
+    setBusyMsg("");
+    alert(err.message || "Withdrawal failed.");
+  }
+};
 
   return (
     <div className="p-6 max-w-4xl">
