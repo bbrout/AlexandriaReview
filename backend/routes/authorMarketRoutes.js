@@ -160,6 +160,9 @@ router.get("/reviewer-market/bid", async (req, res) => {
          class_code,
          division_code,
          section_code,
+         journal_id1,
+         journal_id2,
+         journal_id3,
          created_at,
          updated_at
        FROM author_reviewer_bids
@@ -241,9 +244,12 @@ router.post("/reviewer-market/bid", async (req, res) => {
          class_code,
          division_code,
          section_code,
+         journal_id1,
+         journal_id2,
+         journal_id3,
          created_at,
          updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
       [
         author.id,
         submission.id,
@@ -252,6 +258,9 @@ router.post("/reviewer-market/bid", async (req, res) => {
         submission.class_code,
         submission.division_code,
         submission.section_code || null,
+        req.body.journal_id1 || null,
+        req.body.journal_id2 || null,
+        req.body.journal_id3 || null,
       ]
     );
 
@@ -392,12 +401,16 @@ router.get("/reviewer-market/view", async (req, res) => {
          class_code,
          division_code,
          section_code,
+         journal_id1,
+         journal_id2,
+         journal_id3,
          created_at
        FROM author_reviewer_bids
        WHERE author_id = ?
        LIMIT 1`,
       [author.id]
     );
+
     const actorBid = bidRows[0] || null;
     const actorInMarket = !!actorBid;
 
@@ -456,6 +469,172 @@ router.get("/reviewer-market/view", async (req, res) => {
   }
 });
 
+// GET eligible journals for author's active submission
+router.get("/market/eligible-journals", async (req, res) => {
+  try {
+    const wallet = String(req.query.wallet || "")
+      .trim()
+      .toLowerCase();
 
+    const search = String(req.query.search || "").trim();
+
+    if (!wallet) {
+      return res.status(400).json({
+        ok: false,
+        error: "wallet_required",
+      });
+    }
+
+    // ---------------------------------------------------
+    // 1. Find author
+    // ---------------------------------------------------
+    const authors = await q(
+      `SELECT id, wallet, orcid_id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+
+    if (!authors.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "author_not_found",
+      });
+    }
+
+    const author = authors[0];
+
+    // ---------------------------------------------------
+    // 2. Find active submission
+    // ---------------------------------------------------
+    const submissions = await q(
+      `SELECT
+         id,
+         author_id,
+         class_code,
+         division_code,
+         section_code,
+         status
+       FROM submissions
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (!submissions.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "submission_not_found",
+      });
+    }
+
+    const submission = submissions[0];
+
+    // ---------------------------------------------------
+    // 3. Build search filter
+    // ---------------------------------------------------
+    const params = [
+      author.id,
+      submission.class_code,
+      submission.division_code,
+      submission.section_code || null,
+      submission.section_code || null,
+    ];
+
+    let searchSql = "";
+
+    if (search) {
+      searchSql = `
+        AND (
+          j.name LIKE ?
+          OR j.slug LIKE ?
+        )
+      `;
+
+      params.push(`%${search}%`);
+      params.push(`%${search}%`);
+    }
+
+    // ---------------------------------------------------
+    // 4. Find journals carrying matching reviewers
+    // ---------------------------------------------------
+    const rows = await q(
+      `
+      SELECT
+        j.id AS journal_id,
+        j.name AS journal_name,
+        j.slug,
+        j.status,
+        COUNT(DISTINCT c.reviewer_id) AS reviewer_count
+        FROM reviewer_journal_contracts c
+        JOIN journals j
+          ON j.id = c.journal_id
+        LEFT JOIN author_reviewer_blacklist arb
+          ON arb.author_id = ?
+          AND arb.reviewer_id = c.reviewer_id
+          AND arb.status = 'blacklisted'
+        WHERE
+        c.contract_status = 'active'
+        AND arb.id IS NULL
+        AND JSON_UNQUOTE(
+          JSON_EXTRACT(c.categories_json, '$.class_code')
+        ) = ?
+
+        AND JSON_UNQUOTE(
+          JSON_EXTRACT(c.categories_json, '$.division_code')
+        ) = ?
+
+        AND (
+          ? IS NULL
+          OR JSON_CONTAINS(
+            COALESCE(JSON_EXTRACT(c.categories_json, '$.section_codes'), JSON_ARRAY()),
+            JSON_QUOTE(?)
+          )
+          OR JSON_LENGTH(
+            COALESCE(JSON_EXTRACT(c.categories_json, '$.section_codes'), JSON_ARRAY())
+          ) = 0
+        )
+
+        ${searchSql}
+
+      GROUP BY
+        j.id,
+        j.name,
+        j.slug,
+        j.status
+
+      ORDER BY
+        reviewer_count DESC,
+        j.name ASC
+      `,
+      params
+    );
+
+    // ---------------------------------------------------
+    // 5. Return journals
+    // ---------------------------------------------------
+    return res.json({
+      ok: true,
+      submission: {
+        id: submission.id,
+        class_code: submission.class_code,
+        division_code: submission.division_code,
+        section_code: submission.section_code || null,
+      },
+      journals: rows || [],
+    });
+  } catch (e) {
+    console.error(
+      "GET /author/market/eligible-journals error:",
+      e
+    );
+
+    return res.status(500).json({
+      ok: false,
+      error: "server_error",
+    });
+  }
+});
   return router;
 }
