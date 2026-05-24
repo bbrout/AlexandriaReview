@@ -436,6 +436,39 @@ router.get("/reviewer-market/view", async (req, res) => {
       reviewerAskMatchesSubmission(row, submission)
     );
 
+ // ---------------------------------------------------
+// Find highest competing author bid in this category
+// ---------------------------------------------------
+const competingBidRows = await q(
+  `SELECT
+     bid_eth
+   FROM author_reviewer_bids
+   WHERE class_code = ?
+     AND division_code = ?`,
+  [
+    submission.class_code,
+    submission.division_code,
+  ]
+);
+
+let highestAuthorBidEth = null;
+
+for (const row of competingBidRows) {
+  const bid =
+    row.bid_eth != null
+      ? Number(row.bid_eth)
+      : null;
+
+  if (bid == null || !Number.isFinite(bid)) continue;
+
+  if (
+    highestAuthorBidEth === null ||
+    bid > highestAuthorBidEth
+  ) {
+    highestAuthorBidEth = bid;
+  }
+}
+
     let lowestAskEth = null;
     for (const row of compatibleAsks) {
       const ask = row.starting_ask_eth != null ? Number(row.starting_ask_eth) : null;
@@ -456,13 +489,14 @@ router.get("/reviewer-market/view", async (req, res) => {
       lowestAskEth !== null &&
       actorBidEth >= lowestAskEth;
 
-    return res.json({
-      ok: true,
-      actorInMarket,
-      actorBidEth,
-      lowestAskEth,
-      actorInTheMoney,
-    });
+return res.json({
+  ok: true,
+  actorInMarket,
+  actorBidEth,
+  lowestAskEth,
+  highestAuthorBidEth,
+  actorInTheMoney,
+});
   } catch (e) {
     console.error("GET /author/reviewer-market/view error:", e);
     return res.status(500).json({ ok: false, error: "server_error" });
@@ -636,5 +670,215 @@ router.get("/market/eligible-journals", async (req, res) => {
     });
   }
 });
+
+// GET current author journal selection
+router.get("/market/journal-selection", async (req, res) => {
+  try {
+    const wallet = String(req.query.wallet || "").trim().toLowerCase();
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+
+    const authors = await q(
+      `SELECT id, wallet, orcid_id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+
+    const author = authors[0];
+
+    const submissions = await q(
+      `SELECT id, author_id, class_code, division_code, section_code, status
+       FROM submissions
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (!submissions.length) {
+      return res.status(404).json({ ok: false, error: "submission_not_found" });
+    }
+
+    const submission = submissions[0];
+
+    const selections = await q(
+      `SELECT
+         s.id,
+         s.author_id,
+         s.submission_id,
+         s.journal_id1,
+         j1.name AS journal_name1,
+         s.journal_id2,
+         j2.name AS journal_name2,
+         s.journal_id3,
+         j3.name AS journal_name3,
+         s.created_at,
+         s.updated_at
+       FROM author_journal_selections s
+       LEFT JOIN journals j1 ON j1.id = s.journal_id1
+       LEFT JOIN journals j2 ON j2.id = s.journal_id2
+       LEFT JOIN journals j3 ON j3.id = s.journal_id3
+       WHERE s.author_id = ?
+         AND s.submission_id = ?
+       LIMIT 1`,
+      [author.id, submission.id]
+    );
+
+    return res.json({
+      ok: true,
+      author,
+      submission,
+      selection: selections[0] || null,
+    });
+  } catch (e) {
+    console.error("GET /author/market/journal-selection error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+// POST save author journal selection
+router.post("/market/journal-selection", async (req, res) => {
+  try {
+    const wallet = String(req.body.wallet || "").trim().toLowerCase();
+
+    const journal_id1 = req.body.journal_id1
+      ? Number(req.body.journal_id1)
+      : null;
+
+    const journal_id2 = req.body.journal_id2
+      ? Number(req.body.journal_id2)
+      : null;
+
+    const journal_id3 = req.body.journal_id3
+      ? Number(req.body.journal_id3)
+      : null;
+
+    if (!wallet) {
+      return res.status(400).json({
+        ok: false,
+        error: "wallet_required",
+      });
+    }
+
+    // ---------------------------------------------------
+    // 1. Find author
+    // ---------------------------------------------------
+    const authors = await q(
+      `SELECT id, wallet, orcid_id
+       FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+
+    if (!authors.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "author_not_found",
+      });
+    }
+
+    const author = authors[0];
+
+    // ---------------------------------------------------
+    // 2. Find submission
+    // ---------------------------------------------------
+    const submissions = await q(
+      `SELECT
+         id,
+         author_id,
+         class_code,
+         division_code,
+         section_code,
+         status
+       FROM submissions
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (!submissions.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "submission_not_found",
+      });
+    }
+
+    const submission = submissions[0];
+
+    // ---------------------------------------------------
+    // 3. Prevent market entry overlap
+    // ---------------------------------------------------
+    const existingBid = await q(
+      `SELECT id
+       FROM author_reviewer_bids
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (existingBid.length) {
+      return res.status(400).json({
+        ok: false,
+        error: "author_already_in_market",
+      });
+    }
+
+    // ---------------------------------------------------
+    // 4. Upsert selection
+    // ---------------------------------------------------
+    await q(
+      `
+      INSERT INTO author_journal_selections (
+        author_id,
+        submission_id,
+        journal_id1,
+        journal_id2,
+        journal_id3,
+        created_at,
+        updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, NOW(), NOW())
+      ON DUPLICATE KEY UPDATE
+        journal_id1 = VALUES(journal_id1),
+        journal_id2 = VALUES(journal_id2),
+        journal_id3 = VALUES(journal_id3),
+        updated_at = NOW()
+      `,
+      [
+        author.id,
+        submission.id,
+        journal_id1,
+        journal_id2,
+        journal_id3,
+      ]
+    );
+
+    return res.json({
+      ok: true,
+      message: "Journal selections saved.",
+      journals: {
+        journal_id1,
+        journal_id2,
+        journal_id3,
+      },
+    });
+  } catch (e) {
+    console.error("POST /author/market/journal-selection error:", e);
+
+    return res.status(500).json({
+      ok: false,
+      error: "server_error",
+    });
+  }
+});
+
   return router;
 }

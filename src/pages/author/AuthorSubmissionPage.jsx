@@ -124,14 +124,6 @@ export default function AuthorSubmissionPage() {
               </p>
             </div>
 
-            <div className="rounded-xl border bg-white p-6 shadow-sm mb-6">
-              <p className="font-semibold mb-2">Submission Portal (Placeholder)</p>
-              <p className="text-sm text-gray-600">
-                Use the buttons below to navigate to placeholder sections. We’ll
-                build the actual workflow next.
-              </p>
-            </div>
-
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
                 onClick={() => navigate("/author-dashboard")}

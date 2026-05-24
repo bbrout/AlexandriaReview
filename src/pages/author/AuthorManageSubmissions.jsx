@@ -122,15 +122,6 @@ export default function AuthorManageSubmissions() {
               </p>
             </div>
 
-            <div className="rounded-xl border bg-white p-6 shadow-sm mb-6">
-              <p className="font-semibold mb-2">Placeholder page</p>
-              <p className="text-sm text-gray-600">
-                This is a placeholder page. Next we’ll build the actual
-                submission manager (list submissions, statuses, revisions,
-                uploads, and routing into the author/reviewer workflow).
-              </p>
-            </div>
-
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
                 onClick={() => navigate("/author/submission-upload")}

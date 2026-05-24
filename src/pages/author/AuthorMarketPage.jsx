@@ -125,14 +125,6 @@ export default function AuthorMarketPage() {
               </p>
             </div>
 
-            <div className="rounded-xl border bg-white p-6 shadow-sm mb-6">
-              <p className="font-semibold mb-2">Market (Placeholder)</p>
-              <p className="text-sm text-gray-600">
-                This page is the entry point for browsing the author/reviewer market.
-                The buttons below are placeholders for now.
-              </p>
-            </div>
-
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
                 onClick={() => navigate("/author/browse-market")}
@@ -142,10 +134,17 @@ export default function AuthorMarketPage() {
               </button>
 
               <button
-                onClick={() => alert("Manage Market (placeholder)")}
+                onClick={() => navigate("/author/journal-selection")}
                 className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg"
               >
-                Manage the Market
+                Select Journals
+              </button>
+
+              <button
+                onClick={() => navigate("/author/manage-bid")}
+                className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg"
+              >
+                Manage Market bids
               </button>
 
               <button
