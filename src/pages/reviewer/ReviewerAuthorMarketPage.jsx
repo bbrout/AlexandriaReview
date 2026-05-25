@@ -26,6 +26,7 @@ export default function ReviewerAuthorMarketPage() {
   const [askValue, setAskValue] = useState("");
   const [fieldError, setFieldError] = useState("");
   const [okMsg, setOkMsg] = useState("");
+  const [engagedMsg, setEngagedMsg] = useState("");
 
   // ------------------------------------------------------------
   // Gatekeeping
@@ -146,6 +147,15 @@ export default function ReviewerAuthorMarketPage() {
       });
 
       if (!ok) {
+        if (json?.error === "reviewer_engaged") {
+          setEngagedMsg(
+            json.message ||
+            "You are currently engaged and cannot enter the author market until your commitment is completed."
+          );
+          setSaving(false);
+          return;
+        }
+
         setFieldError(`Failed to publish ask (status ${status ?? "?"}). ${json?.error || ""}`);
         setSaving(false);
         return;
@@ -175,8 +185,7 @@ export default function ReviewerAuthorMarketPage() {
     try {
       const { ok, json, status } = await apiJson("/api/reviewer/author-market/ask", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ starting_ask_eth: ask }),
+        body: { starting_ask_eth: ask },
       });
 
       if (!ok) {
@@ -250,6 +259,28 @@ export default function ReviewerAuthorMarketPage() {
   }
 
   const actorInMarket = !!marketView?.actorInMarket;
+  if (engagedMsg) {
+    return (
+      <div className="max-w-3xl mx-auto p-6">
+        <h1 className="text-2xl font-bold mb-4">Reviewer Author Market</h1>
+
+        <div className="bg-amber-100 border border-amber-400 text-amber-900 p-5 rounded mb-4">
+         <h2 className="text-lg font-semibold mb-2">Market Access Blocked</h2>
+          <p className="text-sm mb-4">{engagedMsg}</p>
+
+          <button
+            type="button"
+            onClick={() => navigate("/reviewer-dashboard")}
+            className="px-4 py-2 bg-gray-700 text-white rounded hover:bg-gray-800 text-sm"
+          >
+            Return to Reviewer Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+
   const highestBidEth =
     marketView?.highestBidEth != null ? Number(marketView.highestBidEth) : null;
   const actorAskEth =

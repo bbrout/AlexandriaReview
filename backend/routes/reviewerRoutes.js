@@ -1261,6 +1261,41 @@ router.post(
 
 // --- The revuewer author market code starts here for routers
 
+function reviewerAskMatchesAuthorBid(reviewerAsk, authorBid) {
+  const norm = (v) => {
+    if (v === null || v === undefined) return null;
+    const s = String(v).trim();
+    return s === "" ? null : s;
+  };
+
+  const classR = norm(reviewerAsk.class_code);
+  const classA = norm(authorBid.class_code);
+  if (!classR || !classA || classR !== classA) return false;
+
+  const divR = norm(reviewerAsk.division_code);
+  const divA = norm(authorBid.division_code);
+  if (!divR || !divA || divR !== divA) return false;
+
+  const authorSection = norm(authorBid.section_code);
+
+  if (!authorSection) return true;
+
+  const reviewerSections = [
+    reviewerAsk.section_code1,
+    reviewerAsk.section_code2,
+    reviewerAsk.section_code3,
+    reviewerAsk.section_code4,
+    reviewerAsk.section_code5,
+  ]
+    .map(norm)
+    .filter(Boolean);
+
+  // No reviewer section list means reviewer covers all sections in division
+  if (reviewerSections.length === 0) return true;
+
+  return reviewerSections.includes(authorSection);
+}
+
   // --- GET /api/reviewer/author-market/ask -------------------------------
   router.get("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
     try {
@@ -1307,6 +1342,26 @@ router.post(
   router.post("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
     try {
       const reviewerId = req.reviewerId;
+
+// Reviewer cannot enter author market while engaged/pending elsewhere
+const engagedRows = await q(
+  `SELECT id, author_id, submission_id, status
+   FROM author_reviewer_blacklist
+   WHERE reviewer_id = ?
+     AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
+   LIMIT 1`,
+  [reviewerId]
+);
+
+if (engagedRows.length) {
+  return res.status(409).json({
+    ok: false,
+    error: "reviewer_engaged",
+    message:
+      "You are currently engaged with an author-reviewer commitment and cannot enter the author market until it is completed.",
+    engagement: engagedRows[0],
+  });
+}
 
       const termsRows = await q(
         `SELECT
@@ -1496,17 +1551,39 @@ router.post(
 
       // All author bids
       const bidRows = await q(
-        `SELECT
-           arb.id,
-           arb.author_id,
-           arb.submission_id,
-           arb.bid_eth,
-           arb.max_gas_price_gwei,
-           arb.class_code,
-           arb.division_code,
-           arb.section_code,
-           arb.created_at
-         FROM author_reviewer_bids arb`
+       `SELECT
+         arb.id,
+         arb.author_id,
+         arb.submission_id,
+         arb.bid_eth,
+         arb.max_gas_price_gwei,
+         arb.class_code,
+         arb.division_code,
+         arb.section_code,
+         arb.created_at,
+         ajs.journal_id1,
+         ajs.journal_id2,
+         ajs.journal_id3
+       FROM author_reviewer_bids arb
+       JOIN author_journal_selections ajs
+         ON ajs.author_id = arb.author_id
+         AND ajs.submission_id = arb.submission_id
+       LEFT JOIN author_reviewer_blacklist arbl
+         ON arbl.author_id = arb.author_id
+         AND arbl.reviewer_id = ?
+       WHERE arbl.id IS NULL
+         AND EXISTS (
+           SELECT 1
+           FROM reviewer_journal_contracts rjc
+           WHERE rjc.reviewer_id = ?
+             AND rjc.contract_status = 'active'
+             AND rjc.journal_id IN (
+               ajs.journal_id1,
+               ajs.journal_id2,
+               ajs.journal_id3
+             )
+          )`,
+        [reviewerId, reviewerId]
       );
 
       let compatibleBids = bidRows;
@@ -1517,7 +1594,27 @@ router.post(
       }
 
       let highestBidEth = null;
-      for (const row of compatibleBids) {
+
+let lowestAskEth = null;
+
+const allAskRows = await q(
+  `SELECT starting_ask_eth
+   FROM reviewer_author_asks`
+);
+
+for (const row of allAskRows) {
+  const ask = row.starting_ask_eth != null
+    ? Number(row.starting_ask_eth)
+    : null;
+
+  if (ask == null || !Number.isFinite(ask)) continue;
+
+  if (lowestAskEth === null || ask < lowestAskEth) {
+    lowestAskEth = ask;
+  }
+}
+
+    for (const row of compatibleBids) {
         const bid = row.bid_eth != null ? Number(row.bid_eth) : null;
         if (bid == null || !Number.isFinite(bid)) continue;
         if (highestBidEth === null || bid > highestBidEth) {
@@ -1530,17 +1627,18 @@ router.post(
           ? Number(actorAsk.starting_ask_eth)
           : null;
 
-      const actorInTheMoney =
-        actorInMarket &&
-        actorAskEth !== null &&
-        highestBidEth !== null &&
-        actorAskEth <= highestBidEth;
+const actorInTheMoney =
+  actorInMarket &&
+  actorAskEth !== null &&
+  lowestAskEth !== null &&
+  actorAskEth === lowestAskEth;
 
       return res.json({
         ok: true,
         actorInMarket,
         actorAskEth,
         highestBidEth,
+        lowestAskEth,
         actorInTheMoney,
       });
     } catch (e) {

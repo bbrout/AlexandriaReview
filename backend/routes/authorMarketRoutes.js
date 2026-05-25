@@ -213,6 +213,27 @@ router.post("/reviewer-market/bid", async (req, res) => {
     }
     const author = authors[0];
 
+// Author cannot enter reviewer market while engaged/pending elsewhere
+const engagedRows = await q(
+  `SELECT id, reviewer_id, submission_id, status
+   FROM author_reviewer_blacklist
+   WHERE author_id = ?
+     AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
+   LIMIT 1`,
+  [author.id]
+);
+
+if (engagedRows.length) {
+  return res.status(409).json({
+    ok: false,
+    error: "author_engaged",
+    message:
+      "You are currently engaged with a reviewer commitment and cannot enter the reviewer market until it is completed.",
+    engagement: engagedRows[0],
+  });
+}
+
+
     const submissions = await q(
       `SELECT
          id,
@@ -414,23 +435,52 @@ router.get("/reviewer-market/view", async (req, res) => {
     const actorBid = bidRows[0] || null;
     const actorInMarket = !!actorBid;
 
-    const askRows = await q(
-      `SELECT
-         reviewer_id,
-         starting_ask_eth,
-         max_gas_price_gwei,
-         turnaround_days,
-         max_revisions,
-         class_code,
-         division_code,
-         section_code1,
-         section_code2,
-         section_code3,
-         section_code4,
-         section_code5,
-         created_at
-       FROM reviewer_author_asks`
-    );
+const selectionRows = await q(
+  `SELECT journal_id1, journal_id2, journal_id3
+   FROM author_journal_selections
+   WHERE author_id = ?
+     AND submission_id = ?
+   LIMIT 1`,
+  [author.id, submission.id]
+);
+
+const selection = selectionRows[0] || {};
+
+const askRows = await q(
+  `SELECT DISTINCT
+     raa.reviewer_id,
+     raa.starting_ask_eth,
+     raa.max_gas_price_gwei,
+     raa.turnaround_days,
+     raa.max_revisions,
+     raa.class_code,
+     raa.division_code,
+     raa.section_code1,
+     raa.section_code2,
+     raa.section_code3,
+     raa.section_code4,
+     raa.section_code5,
+     raa.created_at
+   FROM reviewer_author_asks raa
+   JOIN reviewer_journal_contracts rjc
+     ON rjc.reviewer_id = raa.reviewer_id
+    AND rjc.contract_status = 'active'
+   LEFT JOIN author_reviewer_blacklist arbl
+     ON arbl.author_id = ?
+    AND arbl.reviewer_id = raa.reviewer_id
+   WHERE arbl.id IS NULL
+     AND (
+       rjc.journal_id = ?
+       OR rjc.journal_id = ?
+       OR rjc.journal_id = ?
+     )`,
+  [
+    author.id,
+selection.journal_id1 || null,
+selection.journal_id2 || null,
+selection.journal_id3 || null,
+  ]
+);
 
     const compatibleAsks = askRows.filter((row) =>
       reviewerAskMatchesSubmission(row, submission)

@@ -19,6 +19,8 @@ export default function AuthorManageBidPage() {
 
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [engagedMsg, setEngagedMsg] = useState("");
+
 
   // ---------------------------------------------------
   // Load wallet
@@ -125,10 +127,18 @@ export default function AuthorManageBidPage() {
 
       const json = res?.json || {};
 
-      if (!res.ok || !json.ok) {
-        setErrorMsg("Failed to save bid.");
-        return;
-      }
+if (!res.ok || !json.ok) {
+  if (json?.error === "author_engaged") {
+    setEngagedMsg(
+      json.message ||
+        "You are currently engaged and cannot enter the reviewer market until your commitment is completed."
+    );
+    return;
+  }
+
+  setErrorMsg(json?.error || "Failed to save bid.");
+  return;
+}
 
       setStatusMsg("Bid saved.");
 
@@ -174,6 +184,27 @@ export default function AuthorManageBidPage() {
       </div>
     );
   }
+
+if (engagedMsg) {
+  return (
+    <div className="max-w-3xl mx-auto p-6">
+      <h1 className="text-2xl font-bold mb-4">Manage Reviewer Bid</h1>
+
+      <div className="bg-amber-100 border border-amber-400 text-amber-900 p-5 rounded mb-4">
+        <h2 className="text-lg font-semibold mb-2">Market Access Blocked</h2>
+        <p className="text-sm mb-4">{engagedMsg}</p>
+
+        <button
+          type="button"
+          onClick={() => nav("/author-dashboard")}
+          className="px-4 py-2 bg-gray-700 text-white rounded hover:bg-gray-800 text-sm"
+        >
+          Return to Author Dashboard
+        </button>
+      </div>
+    </div>
+  );
+}
 
   return (
     <div className="min-h-screen p-6">
