@@ -116,6 +116,13 @@ React.useEffect(() => {
         setExError(exBody?.error || `HTTP ${ex.status}`);
         setStatus("Token exchange failed.");
         setCanProceed(false);
+        localStorage.setItem(
+            "reviewerRegistrationError",
+          exBody?.message || exBody?.error || "Reviewer registration failed."
+        );
+
+        navigate("/reviewer/register", { replace: true });
+
         return;
       }
 
@@ -145,7 +152,7 @@ React.useEffect(() => {
       if (resp.ok && body?.exists && (body?.orcidId || body?.orcid_id)) {
         const oid = body.orcidId || body.orcid_id;
         localStorage.setItem("orcid_id", oid);
-        navigate("/reviewer-dashboard", { replace: true });
+        navigate("/reviewer/register", { replace: true });
         return;
       }
 
@@ -163,7 +170,7 @@ React.useEffect(() => {
 
   // (No auto-return; callback routes directly to dashboard on success)
 
-  const goPortal = () => navigate("/reviewer");
+  const goPortal = () => navigate("/reviewer/register");
   const goHome   = () => navigate("/");
 
   // ---------- RENDER ----------

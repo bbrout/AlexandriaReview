@@ -294,15 +294,17 @@ export default function ReviewerAuthorMarketPage() {
         <h2 className="text-lg font-semibold mb-3">Current Market View</h2>
 
         <dl className="text-sm grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2">
-          <div>
-            <dt className="font-medium">Highest Author Bid</dt>
-            <dd>{highestBidEth != null ? `${highestBidEth} ETH` : "No compatible bids found"}</dd>
-          </div>
 
           <div>
             <dt className="font-medium">Your Current Ask</dt>
             <dd>{actorAskEth != null ? `${actorAskEth} ETH` : "Not in market"}</dd>
           </div>
+
+          <div>
+            <dt className="font-medium">Highest Author Bid</dt>
+            <dd>{highestBidEth != null ? `${highestBidEth} ETH` : "No compatible bids found"}</dd>
+          </div>
+
 
           <div>
             <dt className="font-medium">In Market</dt>

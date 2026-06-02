@@ -3,6 +3,7 @@ import express from "express";
 import crypto from "crypto";
 import fetch from "node-fetch"; // Node ≤18; for Node 18+ you can use global fetch
 import { clearSegmentForCodes } from "../lib/marketCore.js";
+import { runAuthorReviewerMarketMaker } from "../lib/authorReviewerMarketCore.js";
 
 const isEth = (w) => /^0x[0-9a-fA-F]{40}$/.test(String(w || "").trim());
 const normAddr = (w) => String(w || "").trim().toLowerCase();
@@ -131,36 +132,163 @@ async function loadProposalForReviewer(proposalId, reviewerId) {
 
 
 
-  // --- GET /api/check-reviewer/:wallet --------------------------------------
-  router.get("/check-reviewer/:wallet", async (req, res) => {
-    try {
-      const wallet = normAddr(req.params.wallet || "");
-      if (!isEth(wallet)) {
-        return res.status(400).json({ error: "Invalid wallet address." });
-      }
+// --- GET /api/check-reviewer/:wallet --------------------------------------
+router.get("/check-reviewer/:wallet", async (req, res) => {
+  try {
+    const wallet = normAddr(req.params.wallet || "");
 
-      const [rows] = await db
-        .promise()
-        .query(
-          `SELECT wallet_address AS wallet, orcid_id, nickname, registered_at
-           FROM reviewers WHERE wallet_address = ? LIMIT 1`,
-          [wallet]
-        );
-
-      if (!rows?.length) return res.status(404).json({ exists: false });
-
-      const r = rows[0];
-      return res.json({
-        exists: true,
-        orcidId: r.orcid_id || null,
-        registered_at: r.registered_at || null,
-        nickname: r.nickname || null,
+    if (!isEth(wallet)) {
+      return res.status(400).json({
+        exists: false,
+        error: "Invalid wallet address.",
       });
-    } catch (e) {
-      console.error("check-reviewer error", e);
-      return res.status(500).json({ error: "Server error" });
     }
-  });
+
+    const [rows] = await db.promise().query(
+      `SELECT
+         wallet_address AS wallet,
+         orcid_id,
+         nickname,
+         email,
+         email_verified,
+         email_verified_at,
+         registered_at
+       FROM reviewers
+       WHERE wallet_address = ?
+       LIMIT 1`,
+      [wallet]
+    );
+
+    if (!rows || !rows.length) {
+      return res.status(404).json({ exists: false });
+    }
+
+    const r = rows[0];
+
+    return res.json({
+      exists: true,
+      wallet: r.wallet || wallet,
+      orcidId: r.orcid_id || null,
+      nickname: r.nickname || null,
+      email: r.email || "",
+      emailVerified: !!r.email_verified,
+      emailVerifiedAt: r.email_verified_at || null,
+      registered_at: r.registered_at || null,
+    });
+  } catch (e) {
+    console.error("check-reviewer error", e);
+    return res.status(500).json({
+      exists: false,
+      error: "Server error",
+    });
+  }
+});
+
+// --- POST /api/reviewer/email/request-verification -------------------------
+router.post("/reviewer/email/request-verification", async (req, res) => {
+  try {
+    const wallet = normAddr(req.body?.wallet || "");
+    const reviewerEmail = String(req.body?.email || "").trim().toLowerCase();
+
+    if (!isEth(wallet) || !reviewerEmail || !reviewerEmail.includes("@")) {
+      return res.status(400).json({
+        ok: false,
+        error: "wallet_and_valid_email_required",
+      });
+    }
+
+    const existingEmail = await q(
+      `SELECT id
+       FROM reviewers
+       WHERE email = ?
+         AND wallet_address <> ?
+       LIMIT 1`,
+      [reviewerEmail, wallet]
+    );
+
+    if (existingEmail.length) {
+      return res.status(409).json({
+        ok: false,
+        error: "email_already_registered",
+        message: "This email is already registered to another reviewer.",
+      });
+    }
+
+    const token = crypto.randomBytes(32).toString("hex");
+
+    const result = await q(
+      `UPDATE reviewers
+       SET email = ?,
+           email_verify_token = ?,
+           email_verified = 0,
+           email_verified_at = NULL
+       WHERE wallet_address = ?`,
+      [reviewerEmail, token, wallet]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({
+        ok: false,
+        error: "reviewer_not_found",
+      });
+    }
+
+    const API_BASE_URL =
+      process.env.API_BASE_URL || "https://ar-api.alexandriareview.org";
+
+    const verifyUrl =
+      `${API_BASE_URL}/api/reviewer/email/verify?token=${token}`;
+
+    await sendMail(
+      reviewerEmail,
+      "Alexandria Review – Verify your reviewer email",
+      [
+        "Please verify your reviewer email for Alexandria Review.",
+        "",
+        verifyUrl,
+        "",
+        "Sincerely,",
+        "Alexandria Review",
+      ].join("\n")
+    );
+
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error("POST /reviewer/email/request-verification error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+// --- GET /api/reviewer/email/verify ----------------------------------------
+router.get("/reviewer/email/verify", async (req, res) => {
+  try {
+    const token = String(req.query.token || "").trim();
+
+    if (!token) {
+      return res.status(400).send("Missing token.");
+    }
+
+    const result = await q(
+      `UPDATE reviewers
+       SET email_verified = 1,
+           email_verified_at = NOW(),
+           email_verify_token = NULL
+       WHERE email_verify_token = ?`,
+      [token]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(400).send("Invalid or expired verification token.");
+    }
+
+    return res.send("Reviewer email verified. You may close this window.");
+  } catch (e) {
+    console.error("GET /reviewer/email/verify error:", e);
+    return res.status(500).send("Server error.");
+  }
+});
+
+
 
   // --- GET /api/reviewer/orcid/login ----------------------------------------
   // Builds the ORCID authorize URL and returns { url }. Requires ?wallet=&nickname=
@@ -309,18 +437,55 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
         .json({ ok: false, error: "could_not_extract_orcid", raw: data });
     }
 
-    // Upsert reviewer (MySQL)
-    const [result] = await db
-      .promise()
-      .query(
-        `INSERT INTO reviewers (wallet_address, orcid_id, nickname, registered_at, is_active)
-         VALUES (?, ?, ?, NOW(), 1)
-         ON DUPLICATE KEY UPDATE
-           orcid_id = VALUES(orcid_id),
-           nickname  = COALESCE(VALUES(nickname), nickname),
-           is_active = 1`,
-        [wallet, orcidId, nickname]
-      );
+// Explicit duplicate checks. Do NOT upsert reviewer identity.
+const [walletRows] = await db.promise().query(
+  `SELECT id FROM reviewers WHERE wallet_address = ? LIMIT 1`,
+  [wallet]
+);
+
+if (walletRows.length) {
+  return res.status(409).json({
+    ok: false,
+    error: "wallet_already_registered",
+    message: "This wallet is already registered as a reviewer.",
+  });
+}
+
+const [orcidRows] = await db.promise().query(
+  `SELECT id FROM reviewers WHERE orcid_id = ? LIMIT 1`,
+  [orcidId]
+);
+
+if (orcidRows.length) {
+  return res.status(409).json({
+    ok: false,
+    error: "orcid_already_registered",
+    message: "This ORCID is already registered as a reviewer.",
+  });
+}
+
+const [nickRows] = await db.promise().query(
+  `SELECT id FROM reviewers WHERE nickname = ? LIMIT 1`,
+  [nickname]
+);
+
+if (nickRows.length) {
+  return res.status(409).json({
+    ok: false,
+    error: "nickname_already_taken",
+    message: "This reviewer nickname is already taken.",
+  });
+}
+
+
+
+const [result] = await db.promise().query(
+  `INSERT INTO reviewers
+     (wallet_address, orcid_id, nickname, registered_at, is_active)
+   VALUES
+     (?, ?, ?, NOW(), 1)`,
+  [wallet, orcidId, nickname]
+);
 
     // Look up the numeric reviewer ID we just inserted/updated
     const [rows2] = await db
@@ -711,7 +876,12 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
       // 🔁 NEW: clear this classification segment after posting bid
       await clearSegmentForCodes(dbp, t.class_code, t.division_code, { sendMail, BASE_URL });
 
-      return res.json({ ok: true });
+await ensureReviewerSelfAuthorBlacklist(reviewerId);
+const marketResult = await runAuthorReviewerMarketMaker(db, {
+  sendMail,
+  BASE_URL,
+});
+      return res.json({ ok: true, market: marketResult, });
     } catch (e) {
       console.error("POST /reviewer/market/bid error:", e);
       return res.status(500).json({ error: "server_error" });
@@ -767,9 +937,15 @@ router.put("/reviewer/market/bid", requireReviewer, async (req, res) => {
         { sendMail, BASE_URL }
       );
     }
+await ensureReviewerSelfAuthorBlacklist(reviewerId);
+const marketResult = await runAuthorReviewerMarketMaker(db, {
+  sendMail,
+  BASE_URL,
+});
 
     return res.json({
       ok: true,
+      market: marketResult,
       percent_to_journal: pct,
     });
 
@@ -827,9 +1003,15 @@ router.delete("/reviewer/market/bid", requireReviewer, async (req, res) => {
     if (seg.class_code && seg.division_code) {
       await clearSegmentForCodes(dbp, seg.class_code, seg.division_code,{ sendMail, BASE_URL });
     }
+await ensureReviewerSelfAuthorBlacklist(reviewerId);
+const marketResult = await runAuthorReviewerMarketMaker(db, {
+  sendMail,
+  BASE_URL,
+});
 
     return res.json({
       ok: true,
+      market: marketResult,
       message: "You have been withdrawn from the reviewer market.",
     });
   } catch (e) {
@@ -1296,6 +1478,86 @@ function reviewerAskMatchesAuthorBid(reviewerAsk, authorBid) {
   return reviewerSections.includes(authorSection);
 }
 
+
+async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
+  const reviewers = await q(
+    `SELECT id, wallet_address, orcid_id
+     FROM reviewers
+     WHERE id = ?
+     LIMIT 1`,
+    [reviewerId]
+  );
+
+  if (!reviewers.length) return;
+
+  const reviewer = reviewers[0];
+
+  const authors = await q(
+    `SELECT id
+     FROM authors
+     WHERE
+       orcid_id = ?
+       OR LOWER(wallet) = LOWER(?)
+     LIMIT 1`,
+    [
+      reviewer.orcid_id || "",
+      reviewer.wallet_address || ""
+    ]
+  );
+
+  if (!authors.length) return;
+
+  const author = authors[0];
+
+  const submissions = await q(
+    `SELECT id
+     FROM submissions
+     WHERE author_id = ?
+     LIMIT 1`,
+    [author.id]
+  );
+
+  if (!submissions.length) return;
+
+  const submission = submissions[0];
+
+  const existing = await q(
+    `SELECT id
+     FROM author_reviewer_blacklist
+     WHERE author_id = ?
+       AND reviewer_id = ?
+       AND submission_id = ?
+     LIMIT 1`,
+    [author.id, reviewer.id, submission.id]
+  );
+
+  if (existing.length) return;
+
+  await q(
+    `INSERT INTO author_reviewer_blacklist
+       (
+         author_id,
+         reviewer_id,
+         submission_id,
+         agreed_eth,
+         status,
+         status_reason,
+         is_permanent,
+         created_by,
+         created_at,
+         last_status_at
+       )
+     VALUES
+       (?, ?, ?, NULL, 'blacklisted', ?, 1, 'system', NOW(), NOW())`,
+    [
+      author.id,
+      reviewer.id,
+      submission.id,
+      "self_identity_match"
+    ]
+  );
+}
+
   // --- GET /api/reviewer/author-market/ask -------------------------------
   router.get("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
     try {
@@ -1343,25 +1605,25 @@ function reviewerAskMatchesAuthorBid(reviewerAsk, authorBid) {
     try {
       const reviewerId = req.reviewerId;
 
-// Reviewer cannot enter author market while engaged/pending elsewhere
-const engagedRows = await q(
-  `SELECT id, author_id, submission_id, status
-   FROM author_reviewer_blacklist
-   WHERE reviewer_id = ?
-     AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
-   LIMIT 1`,
-  [reviewerId]
-);
+      // Reviewer cannot enter author market while engaged/pending elsewhere
+      const engagedRows = await q(
+        `SELECT id, author_id, submission_id, status
+         FROM author_reviewer_blacklist
+         WHERE reviewer_id = ?
+           AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
+         LIMIT 1`,
+        [reviewerId]
+      );
 
-if (engagedRows.length) {
-  return res.status(409).json({
-    ok: false,
-    error: "reviewer_engaged",
-    message:
-      "You are currently engaged with an author-reviewer commitment and cannot enter the author market until it is completed.",
-    engagement: engagedRows[0],
-  });
-}
+      if (engagedRows.length) {
+        return res.status(409).json({
+          ok: false,
+          error: "reviewer_engaged",
+          message:
+            "You are currently engaged with an author-reviewer commitment and cannot enter the author market until it is completed.",
+          engagement: engagedRows[0],
+        });
+      }
 
       const termsRows = await q(
         `SELECT
@@ -1429,6 +1691,8 @@ if (engagedRows.length) {
         ]
       );
 
+      await ensureReviewerSelfAuthorBlacklist(reviewerId);
+
       return res.json({ ok: true });
     } catch (e) {
       console.error("POST /reviewer/author-market/ask error:", e);
@@ -1462,6 +1726,8 @@ if (engagedRows.length) {
           error: "no_author_market_ask",
         });
       }
+
+      await ensureReviewerSelfAuthorBlacklist(reviewerId);
 
       return res.json({ ok: true, starting_ask_eth: ask });
     } catch (e) {
@@ -1627,11 +1893,11 @@ for (const row of allAskRows) {
           ? Number(actorAsk.starting_ask_eth)
           : null;
 
-const actorInTheMoney =
-  actorInMarket &&
-  actorAskEth !== null &&
-  lowestAskEth !== null &&
-  actorAskEth === lowestAskEth;
+      const actorInTheMoney =
+        actorInMarket &&
+        actorAskEth !== null &&
+        lowestAskEth !== null &&
+        actorAskEth === lowestAskEth;
 
       return res.json({
         ok: true,

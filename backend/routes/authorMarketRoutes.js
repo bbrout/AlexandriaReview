@@ -1,7 +1,9 @@
 // backend/routes/authorMarketRoutes.js
 import express from "express";
+import { runAuthorReviewerMarketMaker } from "../lib/authorReviewerMarketCore.js";
 
-export default function authorMarketRouter(db) {
+export default function authorMarketRouter(db, deps = {}) {
+  const { sendMail, BASE_URL } = deps;
   const router = express.Router();
 
   const q = (sql, params = []) =>
@@ -9,13 +11,13 @@ export default function authorMarketRouter(db) {
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
 
-const normStr = (v) => {
-  if (v === null || v === undefined) return null;
-  const s = String(v).trim();
-  return s === "" ? null : s;
-};
+  const normStr = (v) => {
+    if (v === null || v === undefined) return null;
+    const s = String(v).trim();
+    return s === "" ? null : s;
+  };
 
-const extractSections = (row) => {
+  const extractSections = (row) => {
   const raw = [
     row.section_code1,
     row.section_code2,
@@ -53,6 +55,73 @@ function reviewerAskMatchesSubmission(reviewerAsk, submission) {
   return askSections.has(subSection);
 }
 
+async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
+  if (!submissionId) {
+    const submissions = await q(
+      `SELECT id
+       FROM submissions
+       WHERE author_id = ?
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (!submissions.length) return;
+    submissionId = submissions[0].id;
+  }
+
+  const reviewers = await q(
+    `SELECT id
+     FROM reviewers
+     WHERE
+       orcid_id = ?
+       OR LOWER(wallet_address) = LOWER(?)
+     LIMIT 1`,
+    [
+      author.orcid_id || "",
+      author.wallet || ""
+    ]
+  );
+
+  if (!reviewers.length) return;
+
+  const reviewer = reviewers[0];
+
+  const existing = await q(
+    `SELECT id
+     FROM author_reviewer_blacklist
+     WHERE author_id = ?
+       AND reviewer_id = ?
+       AND submission_id = ?
+     LIMIT 1`,
+    [author.id, reviewer.id, submissionId]
+  );
+
+  if (existing.length) return;
+
+  await q(
+    `INSERT INTO author_reviewer_blacklist
+       (
+         author_id,
+         reviewer_id,
+         submission_id,
+         agreed_eth,
+         status,
+         status_reason,
+         is_permanent,
+         created_by,
+         created_at,
+         last_status_at
+       )
+     VALUES
+       (?, ?, ?, NULL, 'blacklisted', ?, 1, 'system', NOW(), NOW())`,
+    [
+      author.id,
+      reviewer.id,
+      submissionId,
+      "self_identity_match"
+    ]
+  );
+}
   // GET /api/author/market/browse?class_code=500&division_code=520&section_code=523
   router.get("/market/browse", async (req, res) => {
     try {
@@ -213,25 +282,25 @@ router.post("/reviewer-market/bid", async (req, res) => {
     }
     const author = authors[0];
 
-// Author cannot enter reviewer market while engaged/pending elsewhere
-const engagedRows = await q(
-  `SELECT id, reviewer_id, submission_id, status
-   FROM author_reviewer_blacklist
-   WHERE author_id = ?
-     AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
-   LIMIT 1`,
-  [author.id]
-);
+    // Author cannot enter reviewer market while engaged/pending elsewhere
+    const engagedRows = await q(
+      `SELECT id, reviewer_id, submission_id, status
+       FROM author_reviewer_blacklist
+       WHERE author_id = ?
+         AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
+       LIMIT 1`,
+      [author.id]
+    );
 
-if (engagedRows.length) {
-  return res.status(409).json({
-    ok: false,
-    error: "author_engaged",
-    message:
-      "You are currently engaged with a reviewer commitment and cannot enter the reviewer market until it is completed.",
-    engagement: engagedRows[0],
-  });
-}
+    if (engagedRows.length) {
+      return res.status(409).json({
+        ok: false,
+        error: "author_engaged",
+        message:
+          "You are currently engaged with a reviewer commitment and cannot enter the reviewer market until it is completed.",
+        engagement: engagedRows[0],
+      });
+    }
 
 
     const submissions = await q(
@@ -252,6 +321,8 @@ if (engagedRows.length) {
     }
 
     const submission = submissions[0];
+
+    await ensureAuthorSelfReviewerBlacklist(author, submission.id);
 
     // One bid per submission: replace if somehow present
     await q(`DELETE FROM author_reviewer_bids WHERE submission_id = ?`, [submission.id]);
@@ -285,8 +356,17 @@ if (engagedRows.length) {
       ]
     );
 
+    // enforce self-review blacklist
+    await ensureAuthorSelfReviewerBlacklist(author, submission.id);
+
+    const marketResult = await runAuthorReviewerMarketMaker(db, {
+      sendMail,
+      BASE_URL,
+    });
+
     return res.json({
       ok: true,
+      market: marketResult,
       bid_id: result.insertId,
     });
   } catch (e) {
@@ -309,29 +389,53 @@ router.put("/reviewer-market/bid", async (req, res) => {
     }
 
     const authors = await q(
-      `SELECT id
+      `SELECT id, orcid_id, wallet
        FROM authors
        WHERE LOWER(wallet) = ?
        LIMIT 1`,
       [wallet]
     );
+
     if (!authors.length) {
       return res.status(404).json({ ok: false, error: "author_not_found" });
     }
+
     const author = authors[0];
 
-    const result = await q(
-      `UPDATE author_reviewer_bids
-       SET bid_eth = ?, updated_at = NOW()
-       WHERE author_id = ?`,
-      [bidEth, author.id]
-    );
+const existingBidRows = await q(
+  `SELECT submission_id
+   FROM author_reviewer_bids
+   WHERE author_id = ?
+   LIMIT 1`,
+  [author.id]
+);
 
-    if (!result.affectedRows) {
-      return res.status(404).json({ ok: false, error: "no_author_bid_found" });
-    }
+if (!existingBidRows.length) {
+  return res.status(404).json({ ok: false, error: "no_author_bid_found" });
+}
 
-    return res.json({ ok: true, bid_eth: bidEth });
+const existingBid = existingBidRows[0];
+
+const result = await q(
+  `UPDATE author_reviewer_bids
+   SET bid_eth = ?, updated_at = NOW()
+   WHERE author_id = ?`,
+  [bidEth, author.id]
+);
+
+if (!result.affectedRows) {
+  return res.status(404).json({ ok: false, error: "no_author_bid_found" });
+}
+
+// ensure author cannot act as reviewer in same market
+await ensureAuthorSelfReviewerBlacklist(author, existingBid.submission_id);
+
+    const marketResult = await runAuthorReviewerMarketMaker(db, {
+      sendMail,
+      BASE_URL,
+    });
+
+    return res.json({ ok: true,market: marketResult, bid_eth: bidEth });
   } catch (e) {
     console.error("PUT /author/reviewer-market/bid error:", e);
     return res.status(500).json({ ok: false, error: "server_error" });
@@ -368,7 +472,15 @@ router.delete("/reviewer-market/bid", async (req, res) => {
       return res.status(404).json({ ok: false, error: "no_author_bid_found" });
     }
 
-    return res.json({ ok: true, message: "Bid withdrawn." });
+    await ensureAuthorSelfReviewerBlacklist(author, submissionId);
+
+    const marketResult = await runAuthorReviewerMarketMaker(db, {
+      sendMail,
+      BASE_URL,
+    });
+
+
+    return res.json({ ok: true, market: marketResult, message: "Bid withdrawn." });
   } catch (e) {
     console.error("DELETE /author/reviewer-market/bid error:", e);
     return res.status(500).json({ ok: false, error: "server_error" });

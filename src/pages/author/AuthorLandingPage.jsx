@@ -15,6 +15,13 @@ export default function AuthorLandingPage() {
   const [walletAddress, setWalletAddress] = useState(null);
   const [walletFound, setWalletFound] = useState(false);
   const [orcidId, setOrcidId] = useState("");
+  const [authorEmail, setAuthorEmail] = useState("");
+  const [emailVerified, setEmailVerified] = useState(false);
+const [orcidSignedOut, setOrcidSignedOut] = useState(
+  localStorage.getItem("orcid_signed_out") === "1"
+);
+  const [emailStatusMsg, setEmailStatusMsg] = useState("");
+  const [emailErrorMsg, setEmailErrorMsg] = useState("");
   const [confirmedFound, setConfirmedFound] = useState(false);
   const [debugInfo, setDebugInfo] = useState(null);
 
@@ -80,6 +87,8 @@ const checkAuthorExists = async (address) => {
     if (status === 404 || !ok) {
       setWalletFound(false);
       setOrcidId("");
+      setAuthorEmail("");
+      setEmailVerified(false);
       setConfirmedFound(false);
       localStorage.removeItem("orcid_id");
       return { exists: false };
@@ -91,12 +100,16 @@ const checkAuthorExists = async (address) => {
     if (exists) {
       setWalletFound(true);
       setOrcidId(oid || "");
+      setAuthorEmail(json?.authorEmail || "");
+      setEmailVerified(!!json?.emailVerified);
       setConfirmedFound(true);
       if (oid) localStorage.setItem("orcid_id", oid);
       else localStorage.removeItem("orcid_id");
     } else {
       setWalletFound(false);
       setOrcidId("");
+      setAuthorEmail("");
+      setEmailVerified(false);
       setConfirmedFound(false);
       localStorage.removeItem("orcid_id");
     }
@@ -143,7 +156,7 @@ const checkAuthorExists = async (address) => {
       const data = await checkAuthorExists(address);
       await debugCheck(address);
 
-      if (data?.exists && orcidId) {
+      if (data?.exists && (data?.orcidId || data?.orcid_id) && data?.emailVerified) {
         navigate("/author-dashboard", { replace: true });
         return;
       }
@@ -153,23 +166,38 @@ const checkAuthorExists = async (address) => {
   };
 
 const startOrcid = async () => {
-  if (!walletAddress) { alert("Please connect your wallet first."); return; }
+  if (!walletAddress) {
+    alert("Please connect your wallet first.");
+    return;
+  }
+
+  localStorage.removeItem("orcid_id");
+  sessionStorage.removeItem("orcid_callback_processed");
+  sessionStorage.removeItem("orcid_code");
+  sessionStorage.removeItem("orcid_state");
+  sessionStorage.removeItem("orcid_id");
+
   sessionStorage.setItem("wallet", walletAddress);
   localStorage.setItem("postOrcidReturn", "/author/landing");
 
   try {
-    const { ok, json } = await apiJson(`/api/author/orcid/login?wallet=${encodeURIComponent(walletAddress)}`);
+    const { ok, json } = await apiJson(
+      `/api/author/orcid/login?wallet=${encodeURIComponent(walletAddress)}`
+    );
+
     if (!ok || !json?.url) {
       console.error("orcid/login failed", json);
       alert("Could not start ORCID login. Try again.");
       return;
     }
+
     window.location.href = json.url;
   } catch (e) {
     console.error("orcid/login error", e);
     alert("ORCID login failed. Please try again.");
   }
 };
+
 
   const returnToMain = () => navigate("/");
 
@@ -202,13 +230,13 @@ const startOrcid = async () => {
 
   // Only navigate when we have a confirmed DB record
   useEffect(() => {
-    if (walletConnected && confirmedFound && orcidId) {
+    if (walletConnected && confirmedFound && orcidId && emailVerified) {
       sessionStorage.setItem("wallet", walletAddress || "");
       localStorage.setItem("orcid_id", orcidId);
       navigate("/author-dashboard", { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [walletConnected, confirmedFound, orcidId]);
+  }, [walletConnected, confirmedFound, orcidId, emailVerified]);
 
   // If we returned from ORCID (callback set a flag), re-check once
   useEffect(() => {
@@ -323,37 +351,137 @@ useEffect(() => {
             </p>
           )}
 
-          {/* If registered (and ORCID present), we'll redirect. Otherwise show ORCID button */}
-          {!walletFound || !orcidId ? (
-            <>
-              {!walletFound && (
-                <p className="text-yellow-700 font-semibold mb-2">
-                  You are not registered yet as an author.
-                </p>
-              )}
-              {walletFound && !orcidId && (
-                <p className="text-yellow-700 font-semibold mb-2">
-                  (Invariant breach) Record says found, but ORCID missing.
-                </p>
-              )}
-              <div className="flex flex-col gap-4 w-full max-w-sm mt-4">
-                <button
-                  onClick={startOrcid}
-                  className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded"
-                >
-                  {walletFound ? "Link ORCID" : "Register with ORCID"}
-                </button>
-                <button
-                  onClick={returnToMain}
-                  className="py-2 px-4 bg-gray-400 hover:bg-gray-500 text-white rounded"
-                >
-                  Return to Main Page
-                </button>
-              </div>
-            </>
-          ) : (
-            <p className="text-gray-600 mt-4">Redirecting to dashboard…</p>
-          )}
+{/* If not registered or ORCID missing, show ORCID steps. Otherwise show email verification. */}
+{!walletFound || !orcidId ? (
+  <>
+    {!walletFound && (
+      <p className="text-yellow-700 font-semibold mb-2">
+        You are not registered yet as an author.
+      </p>
+    )}
+
+    {walletFound && !orcidId && (
+      <p className="text-yellow-700 font-semibold mb-2">
+        (Invariant breach) Record says found, but ORCID missing.
+      </p>
+    )}
+
+    <div className="flex flex-col gap-4 w-full max-w-sm mt-4">
+      <a
+        href="https://orcid.org/signout"
+        target="_blank"
+        rel="noreferrer"
+        className="py-2 px-4 bg-red-600 hover:bg-red-700 text-white rounded text-center"
+      >
+        Step 1: Sign out of ORCID first with !!**this link**!!. DO NOT SIGN BACK IN.
+        <br />
+        Then return to this tab.
+        <br />
+        If you do not sign out of all ORCID instances on this device before connecting,
+        <br />
+        you may connect the wrong ORCID identity to this wallet and block yourself.
+      </a>
+
+      <button
+        onClick={startOrcid}
+        className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded"
+      >
+        Step 2: Connect ORCID
+        <br />After step 1 sign in here to the correct account.
+      </button>
+
+      <button
+        onClick={returnToMain}
+        className="py-2 px-4 bg-gray-400 hover:bg-gray-500 text-white rounded"
+      >
+        Return to Main Page
+      </button>
+    </div>
+  </>
+) : (
+  <>
+    <div className="text-gray-600 mt-4">
+      ORCID connected.
+    </div>
+
+    <div className="mt-4 w-full max-w-md">
+      <label className="block mb-2 font-semibold">
+        Author Email
+      </label>
+
+      <input
+        type="email"
+        value={authorEmail}
+        onChange={(e) => setAuthorEmail(e.target.value)}
+        placeholder="Enter author email"
+        className="w-full border rounded px-3 py-2"
+      />
+
+      <div className="mt-2 text-sm">
+        Email verified: {emailVerified ? "YES" : "NO"}
+      </div>
+
+      <button
+        onClick={async () => {
+          setEmailStatusMsg("");
+          setEmailErrorMsg("");
+
+          if (!authorEmail || !authorEmail.includes("@")) {
+            setEmailErrorMsg("Enter a valid author email.");
+            return;
+          }
+
+          try {
+            const { ok, json } = await apiJson(
+              "/api/author/email/request-verification",
+              {
+                method: "POST",
+                body: {
+                  wallet: walletAddress,
+                  author_email: authorEmail,
+                },
+              }
+            );
+
+            if (!ok || !json?.ok) {
+              setEmailErrorMsg(json?.error || "Failed to send verification email.");
+              return;
+            }
+
+            setEmailStatusMsg("Verification email sent. Check your inbox.");
+          } catch (e) {
+            console.error(e);
+            setEmailErrorMsg("Network error sending verification email.");
+          }
+        }}
+        className="mt-3 py-2 px-4 bg-green-600 hover:bg-green-700 text-white rounded"
+      >
+        Send verification email
+      </button>
+
+      {emailStatusMsg && (
+        <p className="text-green-700 mt-2">{emailStatusMsg}</p>
+      )}
+
+      {emailErrorMsg && (
+        <p className="text-red-700 mt-2">{emailErrorMsg}</p>
+      )}
+
+      <button
+        onClick={returnToMain}
+        className="mt-3 py-2 px-4 bg-gray-500 hover:bg-gray-600 text-white rounded"
+      >
+        Return to Main Menu
+      </button>
+
+      {!emailVerified && (
+        <p className="text-yellow-700 mt-4 font-semibold">
+          Email not verified yet. Please verify your email before continuing to the dashboard.
+        </p>
+      )}
+    </div>
+  </>
+)}
         </>
       )}
 

@@ -679,5 +679,426 @@ async function ensureContractFromBlacklist(blacklistId) {
     });
   });
 
+  // ---------------------------------------------------------------------------
+  // AUTHOR-REVIEWER JOURNALS CHOICE
+  // ---------------------------------------------------------------------------
+
+  async function loadCompatibleAuthorReviewerJournals(rowId) {
+    const rows = await q(
+      `
+      SELECT DISTINCT
+        j.id,
+        j.name
+      FROM author_reviewer_blacklist arbl
+      JOIN author_journal_selections ajs
+        ON ajs.author_id = arbl.author_id
+       AND ajs.submission_id = arbl.submission_id
+      JOIN reviewer_journal_contracts rjc
+        ON rjc.journal_id IN (
+          ajs.journal_id1,
+          ajs.journal_id2,
+          ajs.journal_id3
+        )
+       AND rjc.reviewer_id = arbl.reviewer_id
+       AND rjc.contract_status = 'active'
+      JOIN journals j
+        ON j.id = rjc.journal_id
+      WHERE arbl.id = ?
+      ORDER BY j.name ASC
+      `,
+      [rowId]
+    );
+
+    return rows || [];
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTHOR-REVIEWER decision handlers
+  // ---------------------------------------------------------------------------
+
+  async function clearAuthorReviewerAuthorTokens(blacklistId) {
+    await q(
+      `UPDATE author_reviewer_blacklist
+       SET author_accept_token = NULL,
+           author_reject_token = NULL
+       WHERE id = ?`,
+      [blacklistId]
+    );
+  }
+
+  async function clearAuthorReviewerReviewerTokens(blacklistId) {
+    await q(
+      `UPDATE author_reviewer_blacklist
+       SET reviewer_accept_token = NULL,
+           reviewer_reject_token = NULL
+       WHERE id = ?`,
+      [blacklistId]
+    );
+  }
+
+  async function handleAuthorReviewerAuthorDecision(req, res, accepted) {
+    const token = String(req.query.token || "").trim();
+    if (!token) return sendHtml(res, "Missing or invalid token.");
+
+    const rows = await q(
+      `SELECT id, status
+       FROM author_reviewer_blacklist
+       WHERE author_accept_token = ? OR author_reject_token = ?
+       LIMIT 1`,
+      [token, token]
+    );
+
+    if (!rows.length) {
+      return sendHtml(res, "This proposal token is no longer valid, or the proposal has already been resolved.");
+    }
+
+    const row = rows[0];
+
+    if (row.status === "active") {
+      return sendHtml(res, "This proposal has already been accepted and is active.");
+    }
+
+    if (row.status === "blacklisted") {
+      return sendHtml(res, "This proposal has already been rejected and both parties are blacklisted.");
+    }
+
+    if (!accepted) {
+      await q(
+        `UPDATE author_reviewer_blacklist
+         SET status = 'blacklisted',
+             status_reason = 'A_rejected',
+             is_permanent = 1,
+             last_status_at = NOW()
+         WHERE id = ?`,
+        [row.id]
+      );
+
+      await clearAuthorReviewerAuthorTokens(row.id);
+
+      return sendHtml(
+        res,
+        "You have rejected this proposal. The author-reviewer pair is now blacklisted. You may close this window."
+      );
+    }
+
+if (row.status === "pending") {
+  const journals = await loadCompatibleAuthorReviewerJournals(row.id);
+
+  if (!journals.length) {
+    return sendHtml(
+      res,
+      "No compatible journal could be found for this proposal. Please contact Alexandria Review."
+    );
+  }
+
+  if (journals.length === 1) {
+    await q(
+      `UPDATE author_reviewer_blacklist
+       SET status = 'A_accepted',
+           selected_journal_id = ?,
+           last_status_at = NOW()
+       WHERE id = ?`,
+      [journals[0].id, row.id]
+    );
+
+    await clearAuthorReviewerAuthorTokens(row.id);
+
+    return sendHtml(
+      res,
+      `Thank you. Your acceptance has been recorded for journal: ${journals[0].name}. The reviewer must also accept before the review contract becomes active. You may close this window.`
+    );
+  }
+
+  const options = journals
+    .map(
+      (j) =>
+        `<option value="${j.id}">${String(j.name).replace(/</g, "&lt;").replace(/>/g, "&gt;")}</option>`
+    )
+    .join("");
+
+  return res
+    .status(200)
+    .type("html")
+    .send(`<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Select Journal</title>
+  </head>
+  <body>
+    <h2>Select one journal for this review contract</h2>
+    <form method="POST" action="/api/proposals/author-reviewer/author/accept-journal">
+      <input type="hidden" name="token" value="${token}" />
+      <label>Journal:</label>
+      <select name="journal_id" required>
+        ${options}
+      </select>
+      <button type="submit">Accept proposal with selected journal</button>
+    </form>
+  </body>
+</html>`);
+}
+
+    if (row.status === "R_accepted") {
+      await q(
+        `UPDATE author_reviewer_blacklist
+         SET status = 'active',
+             status_reason = 'both_accepted',
+             last_status_at = NOW()
+         WHERE id = ?`,
+        [row.id]
+      );
+
+      await clearAuthorReviewerAuthorTokens(row.id);
+      await clearAuthorReviewerReviewerTokens(row.id);
+
+      return sendHtml(
+        res,
+        "Thank you. Both sides have accepted. The review contract is now active. You may close this window."
+      );
+    }
+
+    return sendHtml(res, "Your response has been recorded. You may close this window.");
+  }
+
+  async function handleAuthorReviewerReviewerDecision(req, res, accepted) {
+    const token = String(req.query.token || "").trim();
+    if (!token) return sendHtml(res, "Missing or invalid token.");
+
+    const rows = await q(
+      `SELECT id, status
+       FROM author_reviewer_blacklist
+       WHERE reviewer_accept_token = ? OR reviewer_reject_token = ?
+       LIMIT 1`,
+      [token, token]
+    );
+
+    if (!rows.length) {
+      return sendHtml(res, "This proposal token is no longer valid, or the proposal has already been resolved.");
+    }
+
+    const row = rows[0];
+
+    if (row.status === "active") {
+      return sendHtml(res, "This proposal has already been accepted and is active.");
+    }
+
+    if (row.status === "blacklisted") {
+      return sendHtml(res, "This proposal has already been rejected and both parties are blacklisted.");
+    }
+
+    if (!accepted) {
+      await q(
+        `UPDATE author_reviewer_blacklist
+         SET status = 'blacklisted',
+             status_reason = 'R_rejected',
+             is_permanent = 1,
+             last_status_at = NOW()
+         WHERE id = ?`,
+        [row.id]
+      );
+
+      await clearAuthorReviewerReviewerTokens(row.id);
+
+      return sendHtml(
+        res,
+        "You have rejected this proposal. The author-reviewer pair is now blacklisted. You may close this window."
+      );
+    }
+
+    if (row.status === "pending") {
+      await q(
+        `UPDATE author_reviewer_blacklist
+         SET status = 'R_accepted',
+             last_status_at = NOW()
+         WHERE id = ?`,
+        [row.id]
+      );
+
+      await clearAuthorReviewerReviewerTokens(row.id);
+
+      return sendHtml(
+        res,
+        "Thank you. Your acceptance has been recorded. The author must also accept before the review contract becomes active. You may close this window."
+      );
+    }
+
+    if (row.status === "A_accepted") {
+      await q(
+        `UPDATE author_reviewer_blacklist
+         SET status = 'active',
+             status_reason = 'both_accepted',
+             last_status_at = NOW()
+         WHERE id = ?`,
+        [row.id]
+      );
+
+      await clearAuthorReviewerAuthorTokens(row.id);
+      await clearAuthorReviewerReviewerTokens(row.id);
+
+      return sendHtml(
+        res,
+        "Thank you. Both sides have accepted. The review contract is now active. You may close this window."
+      );
+    }
+
+    return sendHtml(res, "Your response has been recorded. You may close this window.");
+  }
+
+  router.get("/author-reviewer/author/accept", (req, res) => {
+    handleAuthorReviewerAuthorDecision(req, res, true).catch((err) => {
+      console.error("[proposals] author-reviewer author accept error", err);
+      res.status(500).send("Server error while recording your decision.");
+    });
+  });
+
+  router.get("/author-reviewer/author/reject", (req, res) => {
+    handleAuthorReviewerAuthorDecision(req, res, false).catch((err) => {
+      console.error("[proposals] author-reviewer author reject error", err);
+      res.status(500).send("Server error while recording your decision.");
+    });
+  });
+
+  router.get("/author-reviewer/reviewer/accept", (req, res) => {
+    handleAuthorReviewerReviewerDecision(req, res, true).catch((err) => {
+      console.error("[proposals] author-reviewer reviewer accept error", err);
+      res.status(500).send("Server error while recording your decision.");
+    });
+  });
+
+  router.get("/author-reviewer/reviewer/reject", (req, res) => {
+    handleAuthorReviewerReviewerDecision(req, res, false).catch((err) => {
+      console.error("[proposals] author-reviewer reviewer reject error", err);
+      res.status(500).send("Server error while recording your decision.");
+    });
+  });
+
+  router.get("/author-reviewer/reviewer/abstract", async (req, res) => {
+    try {
+      const token = String(req.query.token || "").trim();
+
+      if (!token) {
+        return res.status(400).send("Missing token.");
+      }
+
+      const rows = await q(
+        `
+        SELECT
+          arbl.id,
+          arbl.submission_id,
+          abs.abstract_storage_path,
+          abs.abstract_original_name
+        FROM author_reviewer_blacklist arbl
+        JOIN abstracts abs
+          ON abs.submission_id = arbl.submission_id
+        WHERE arbl.reviewer_accept_token = ?
+           OR arbl.reviewer_reject_token = ?
+        LIMIT 1
+        `,
+        [token, token]
+      );
+
+      if (!rows.length) {
+        return res.status(404).send("Abstract not found or token no longer valid.");
+      }
+
+      const row = rows[0];
+
+    const path = await import("path");
+    const fs = await import("fs");
+
+    const UPLOAD_ROOT = process.env.UPLOAD_ROOT
+      ? path.default.resolve(process.env.UPLOAD_ROOT)
+      : "/var/lib/alexandria-review/uploads";
+
+    const uploadsRoot = path.default.resolve(UPLOAD_ROOT);
+
+    const fullPath = path.default.resolve(
+      uploadsRoot,
+      row.abstract_storage_path
+    );
+
+    if (!fullPath.startsWith(uploadsRoot)) {
+      return res.status(403).send("Invalid file path.");
+    }
+
+    if (!fs.default.existsSync(fullPath)) {
+      return res.status(404).send("Abstract file not found on server.");
+    }
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${row.abstract_original_name || "abstract.pdf"}"`
+    );
+
+    return fs.default.createReadStream(fullPath).pipe(res);
+    } catch (e) {
+      console.error("[proposals] author-reviewer abstract error", e);
+      return res.status(500).send("Server error while loading abstract.");
+    }
+  });
+
+router.post(
+  "/author-reviewer/author/accept-journal",
+  express.urlencoded({ extended: false }),
+  async (req, res) => {
+    try {
+      const token = String(req.body.token || "").trim();
+      const journalId = Number(req.body.journal_id);
+
+      if (!token || !Number.isInteger(journalId)) {
+        return sendHtml(res, "Missing token or journal selection.");
+      }
+
+      const rows = await q(
+        `SELECT id, status
+         FROM author_reviewer_blacklist
+         WHERE author_accept_token = ?
+         LIMIT 1`,
+        [token]
+      );
+
+      if (!rows.length) {
+        return sendHtml(res, "This proposal token is no longer valid.");
+      }
+
+      const row = rows[0];
+
+      if (row.status !== "pending") {
+        return sendHtml(res, "This proposal is no longer pending.");
+      }
+
+      const journals = await loadCompatibleAuthorReviewerJournals(row.id);
+      const allowed = journals.some((j) => Number(j.id) === journalId);
+
+      if (!allowed) {
+        return sendHtml(res, "Invalid journal selection for this proposal.");
+      }
+
+      await q(
+        `UPDATE author_reviewer_blacklist
+         SET status = 'A_accepted',
+             selected_journal_id = ?,
+             last_status_at = NOW()
+         WHERE id = ?`,
+        [journalId, row.id]
+      );
+
+      await clearAuthorReviewerAuthorTokens(row.id);
+
+      const chosen = journals.find((j) => Number(j.id) === journalId);
+
+      return sendHtml(
+        res,
+        `Thank you. Your acceptance has been recorded for journal: ${chosen?.name || "selected journal"}. The reviewer must also accept before the review contract becomes active. You may close this window.`
+      );
+    } catch (err) {
+      console.error("[proposals] author-reviewer accept-journal error", err);
+      return res.status(500).send("Server error while recording your decision.");
+    }
+  }
+);
+
   return router;
 }

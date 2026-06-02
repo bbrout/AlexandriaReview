@@ -28,6 +28,10 @@ export default function ReviewerRegistrationPage() {
   const [nickname,        setNickname]        = useState("");
   const [confirmedFound,  setConfirmedFound]  = useState(false);
   const [debugInfo,       setDebugInfo]       = useState(null);
+  const [reviewerEmail, setReviewerEmail] = useState("");
+  const [emailVerified, setEmailVerified] = useState(false); 
+  const [emailStatusMsg, setEmailStatusMsg] = useState("");
+  const [emailErrorMsg, setEmailErrorMsg] = useState("");
 
   // ORCID debug
   const [orcidReq,  setOrcidReq]  = useState(null); // { url, ts }
@@ -36,6 +40,7 @@ export default function ReviewerRegistrationPage() {
 
   // Banner message if already registered
   const [alreadyMsg, setAlreadyMsg] = useState("");
+  const [registrationError, setRegistrationError] = useState("");
 
   // ---- helpers
   const disconnectWallet = async () => {
@@ -85,19 +90,23 @@ export default function ReviewerRegistrationPage() {
   const checkReviewerExists = async (address) => {
     try {
       const { ok, status, json } = await apiJson(`/api/check-reviewer/${address}`);
-      if (status === 404 || !ok) {
-        setWalletFound(false);
-        setOrcidId("");
-        setConfirmedFound(false);
-        localStorage.removeItem("orcid_id");
-        setAlreadyMsg(""); // not registered
-        return { exists: false };
-      }
+        if (status === 404 || !ok) {
+          setWalletFound(false);
+          setOrcidId("");
+          setReviewerEmail("");
+          setEmailVerified(false);
+          setConfirmedFound(false);
+          localStorage.removeItem("orcid_id");
+          setAlreadyMsg("");
+          return { exists: false };
+        }
       const exists = !!json?.exists;
       const oid = json?.orcidId || json?.orcid_id || "";
       if (exists) {
         setWalletFound(true);
         setOrcidId(oid || "");
+        setReviewerEmail(json?.email || "");
+        setEmailVerified(!!json?.emailVerified);
         setConfirmedFound(true);
         if (oid) localStorage.setItem("orcid_id", oid);
         else localStorage.removeItem("orcid_id");
@@ -105,6 +114,8 @@ export default function ReviewerRegistrationPage() {
         const who = json?.nickname ? `“${json.nickname}”` : "this wallet";
         setAlreadyMsg(`An account for ${who} already exists. Please sign in instead.`);
       } else {
+        setReviewerEmail("");
+        setEmailVerified(false);
         setWalletFound(false);
         setOrcidId("");
         setConfirmedFound(false);
@@ -189,6 +200,14 @@ export default function ReviewerRegistrationPage() {
   const returnToMain = () => navigate("/");
 
   // ---- effects
+useEffect(() => {
+  const msg = localStorage.getItem("reviewerRegistrationError");
+  if (msg) {
+    setRegistrationError(msg);
+    localStorage.removeItem("reviewerRegistrationError");
+  }
+}, []);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -214,13 +233,13 @@ export default function ReviewerRegistrationPage() {
   }, []);
 
   useEffect(() => {
-    if (walletConnected && confirmedFound && orcidId) {
+    if (walletConnected && confirmedFound && orcidId && emailVerified) {
       sessionStorage.setItem("wallet", walletAddress || "");
       localStorage.setItem("orcid_id", orcidId);
       navigate("/reviewer-dashboard", { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [walletConnected, confirmedFound, orcidId]);
+  }, [walletConnected, confirmedFound, orcidId, emailVerified]);
 
   useEffect(() => {
     const pending = localStorage.getItem("postOrcidReturn");
@@ -277,6 +296,11 @@ export default function ReviewerRegistrationPage() {
 
       <div className="min-h-screen flex flex-col items-center justify-center text-center px-4 bg-gray-50">
         <h1 className="text-3xl font-bold mb-4">Reviewer Registration</h1>
+{registrationError && (
+  <div className="w-full max-w-sm bg-red-50 border border-red-300 text-red-800 rounded p-3 mb-4">
+    {registrationError}
+  </div>
+)}
 
         {!walletConnected ? (
           <>
@@ -352,12 +376,25 @@ export default function ReviewerRegistrationPage() {
                     You are not registered yet as a reviewer.
                   </p>
                 )}
-                <button
-                  onClick={startOrcid}
-                  className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded"
-                >
-                  {walletFound ? "Link ORCID" : "Register with ORCID"}
-                </button>
+
+<a
+  href="https://orcid.org/signout"
+  target="_blank"
+  rel="noreferrer"
+  className="py-2 px-4 bg-red-600 hover:bg-red-700 text-white rounded text-center"
+>
+  Step 1: Sign out of ORCID first. DO NOT SIGN BACK IN.
+  <br />
+  Then return to this tab.
+</a>
+
+<button
+  onClick={startOrcid}
+  className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded"
+>
+  Step 2: Register with ORCID
+</button>
+
                 <button
                   onClick={returnToMain}
                   className="py-2 px-4 bg-gray-400 hover:bg-gray-500 text-white rounded"
@@ -365,9 +402,92 @@ export default function ReviewerRegistrationPage() {
                   Return to Main Page
                 </button>
               </div>
-            ) : (
-              <p className="text-gray-600 mt-4">Redirecting to dashboard…</p>
-            )}
+) : (
+  <div className="mt-4 w-full max-w-md">
+    <p className="text-gray-600 mb-3">ORCID connected.</p>
+
+    <label className="block mb-2 font-semibold">
+      Reviewer Email
+    </label>
+
+    <input
+      type="email"
+      value={reviewerEmail}
+      onChange={(e) => setReviewerEmail(e.target.value)}
+      placeholder="Enter reviewer email"
+      className="w-full border rounded px-3 py-2"
+    />
+
+    <div className="mt-2 text-sm">
+      Email verified: {emailVerified ? "YES" : "NO"}
+    </div>
+
+    {!emailVerified && (
+      <>
+        <button
+          onClick={async () => {
+            setEmailStatusMsg("");
+            setEmailErrorMsg("");
+
+            if (!reviewerEmail || !reviewerEmail.includes("@")) {
+              setEmailErrorMsg("Enter a valid reviewer email.");
+              return;
+            }
+
+            try {
+              const { ok, json } = await apiJson(
+                "/api/reviewer/email/request-verification",
+                {
+                  method: "POST",
+                  body: {
+                    wallet: walletAddress,
+                    email: reviewerEmail,
+                  },
+                }
+              );
+
+              if (!ok || !json?.ok) {
+                setEmailErrorMsg(
+                  json?.message ||
+                    json?.error ||
+                    "Failed to send verification email."
+                );
+                return;
+              }
+
+              setEmailStatusMsg("Verification email sent. Check your inbox.");
+            } catch (e) {
+              console.error(e);
+              setEmailErrorMsg("Network error sending verification email.");
+            }
+          }}
+          className="mt-3 py-2 px-4 bg-green-600 hover:bg-green-700 text-white rounded"
+        >
+          Send verification email
+        </button>
+
+        <p className="text-yellow-700 mt-4 font-semibold">
+          Email not verified yet. Please verify your email before continuing to the dashboard.
+        </p>
+      </>
+    )}
+
+    {emailStatusMsg && (
+      <p className="text-green-700 mt-2">{emailStatusMsg}</p>
+    )}
+
+    {emailErrorMsg && (
+      <p className="text-red-700 mt-2">{emailErrorMsg}</p>
+    )}
+
+    <button
+      onClick={returnToMain}
+      className="mt-3 py-2 px-4 bg-gray-500 hover:bg-gray-600 text-white rounded"
+    >
+      Return to Main Menu
+    </button>
+  </div>
+)}
 
             {DEBUG && (
               <div className="mt-8 w-full max-w-3xl text-left">

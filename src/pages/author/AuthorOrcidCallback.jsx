@@ -97,8 +97,14 @@ export default function AuthorOrcidCallback() {
             setExError(exBody?.error || `HTTP ${ex.status}`);
             setStatus("Token exchange failed.");
             setCanProceed(false);
-            return; // stop here; let user decide next step
+            return;
           }
+
+          window.history.replaceState(
+            {},
+            document.title,
+            window.location.pathname
+          );
         } catch (e) {
           setExError(String(e));
           setStatus("Network error during ORCID exchange.");

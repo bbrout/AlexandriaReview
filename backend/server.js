@@ -248,7 +248,7 @@ app.use('/api', reviewerRouter(db, deps));
 app.use("/api/dewey", deweyRouter(db));
 app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
 app.use("/api/proposals", proposalsRouter(db, { sendMail, BASE_URL }));
-app.use("/api/author", authorMarketRouter(db));
+app.use("/api/author", authorMarketRouter(db, { sendMail, BASE_URL }));
 app.use("/api/author/submissions", authorSubmissionsRouter(db));
 
 app.get("/api/__whoami", (req, res) => {
@@ -326,23 +326,55 @@ app.post('/api/orcid/exchange', async (req, res) => {
     const token = await tokenResp.json().catch(() => ({}));
     if (!tokenResp.ok) return res.status(400).json({ error: token?.error || 'exchange failed', debug: dbg });
 
+    console.log("[ORCID TOKEN DEBUG]", token);
+
     const orcidId = token?.orcid;
-    dbg.orcid_id = orcidId || null;
+    let authorEmail = null;
+
+    try {
+      const emailResp = await fetch(`https://pub.orcid.org/v3.0/${orcidId}/email`, {
+        headers: {
+          Authorization: `Bearer ${token.access_token}`,
+          Accept: "application/json",
+        },
+      });
+
+      const emailJson = await emailResp.json().catch(() => ({}));
+
+      const emails = emailJson?.email || [];
+      const primary = emails.find((e) => e.primary === true) || emails[0];
+
+      authorEmail = primary?.email || null;
+
+      dbg.author_email_status = emailResp.status;
+      dbg.author_email = authorEmail;
+    } catch (e) {
+      dbg.author_email_error = String(e);
+    }
+
     if (!orcidId) return res.status(500).json({ error: 'no orcid in token', debug: dbg });
+
+    authorEmail =
+      token?.email ||
+      token?.author_email ||
+      token?.emails?.[0]?.email ||
+      null;
 
     const lowerWallet = String(wallet).toLowerCase();
     dbg.db_insert_attempted = true;
 
-      db.query(
-        `INSERT INTO authors (wallet, orcid_id, date_registered)
-         VALUES (?, ?, NOW())
-         ON DUPLICATE KEY UPDATE
-           orcid_id = VALUES(orcid_id)`,
-        [lowerWallet, orcidId],
+    db.query(
+      `INSERT INTO authors (wallet, orcid_id, author_email, date_registered)
+       VALUES (?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE
+         orcid_id = VALUES(orcid_id),
+         author_email = VALUES(author_email)`,
+      [lowerWallet, orcidId, authorEmail],
         (err, result) => {
           if (err) return res.status(500).json({ error: 'DB error', debug: dbg });
           dbg.db_affected_rows = result?.affectedRows || 0;
           dbg.created = result?.affectedRows === 1;
+          dbg.author_email = authorEmail || null;
           if (process.env.BACKEND_DEBUG === '1') {
             console.log('[DEBUG] ORCID linked OK:', {
               wallet: lowerWallet,
@@ -366,6 +398,67 @@ app.post('/api/orcid/exchange', async (req, res) => {
 });
 
 // ----- Author API -----
+
+app.post("/api/author/email/request-verification", (req, res) => {
+  const wallet = String(req.body.wallet || "").trim().toLowerCase();
+  const authorEmail = String(req.body.author_email || "").trim().toLowerCase();
+
+  if (!wallet || !authorEmail) {
+    return res.status(400).json({ ok: false, error: "wallet_and_email_required" });
+  }
+
+  const token = crypto.randomBytes(32).toString("hex");
+
+  db.query(
+    `UPDATE authors
+     SET author_email = ?,
+         email_verify_token = ?,
+         email_verified = 0,
+         email_verified_at = NULL
+     WHERE LOWER(wallet) = ?`,
+    [authorEmail, token, wallet],
+    async (err, result) => {
+      if (err) return res.status(500).json({ ok: false, error: "db_error" });
+      if (!result.affectedRows) return res.status(404).json({ ok: false, error: "author_not_found" });
+
+const API_BASE_URL =
+  process.env.API_BASE_URL || "https://ar-api.alexandriareview.org";
+
+const verifyUrl = `${API_BASE_URL}/api/author/email/verify?token=${token}`;
+
+      await sendMail(
+        authorEmail,
+        "Alexandria Review – Verify your author email",
+        `Please verify your author email:\n\n${verifyUrl}\n\nSincerely,\nAlexandria Review`
+      );
+
+      return res.json({ ok: true });
+    }
+  );
+});
+
+app.get("/api/author/email/verify", (req, res) => {
+  const token = String(req.query.token || "").trim();
+
+  if (!token) return res.status(400).send("Missing token.");
+
+  db.query(
+    `UPDATE authors
+     SET email_verified = 1,
+         email_verified_at = NOW(),
+         email_verify_token = NULL
+     WHERE email_verify_token = ?`,
+    [token],
+    (err, result) => {
+      if (err) return res.status(500).send("Database error.");
+      if (!result.affectedRows) return res.status(400).send("Invalid or expired token.");
+      return res.send("Author email verified. You may close this window.");
+    }
+  );
+});
+
+
+
 app.get('/api/author/status', (req, res) => {
   const wallet = String(req.query.wallet || '').trim().toLowerCase();
   if (!wallet) return res.status(400).json({ error: 'wallet_required' });
@@ -381,14 +474,93 @@ app.get('/api/check-author/:wallet', (req, res) => {
   const wallet = String(req.params.wallet || '').trim().toLowerCase();
   res.setHeader('Cache-Control', 'no-store');
   if (DEBUG) console.log('[DEBUG] /api/check-author', wallet);
-  db.query('SELECT wallet, orcid_id FROM authors WHERE wallet = ? LIMIT 1', [wallet], (err, rows) => {
+
+  db.query(
+    'SELECT wallet, orcid_id, author_email, email_verified FROM authors WHERE wallet = ? LIMIT 1',
+    [wallet],
+    (err, rows) => {
     if (err) return res.status(500).json({ error: 'db_error' });
     if (!rows || rows.length === 0) return res.status(404).json({ exists: false });
     const a = rows[0];
     if (DEBUG) console.log('[DEBUG] check-author hit', { wallet: a.wallet, orcid_id: a.orcid_id });
-    return res.json({ exists: true, wallet: a.wallet, orcidId: a.orcid_id });
+    return res.json({
+      exists: true,
+      wallet: a.wallet,
+      orcidId: a.orcid_id,
+      authorEmail: a.author_email || "",
+      emailVerified: !!a.email_verified,
+    });
   });
+
 });
+
+app.post('/api/author/email/request-verification', (req, res) => {
+  const wallet = String(req.body?.wallet || '').trim().toLowerCase();
+  const authorEmail = String(req.body?.author_email || '').trim().toLowerCase();
+
+  if (!wallet || !authorEmail) {
+    return res.status(400).json({ ok: false, error: 'wallet_and_email_required' });
+  }
+
+  const token = crypto.randomBytes(32).toString('hex');
+
+  db.query(
+    `UPDATE authors
+     SET author_email = ?,
+         email_verify_token = ?,
+         email_verified = 0,
+         email_verified_at = NULL
+     WHERE LOWER(wallet) = ?`,
+    [authorEmail, token, wallet],
+    async (err, result) => {
+      if (err) return res.status(500).json({ ok: false, error: 'db_error' });
+      if (!result.affectedRows) {
+        return res.status(404).json({ ok: false, error: 'author_not_found' });
+      }
+
+      const verifyUrl = `${BASE_URL}/api/author/email/verify?token=${token}`;
+
+      await sendMail(
+        authorEmail,
+        'Alexandria Review – Verify your author email',
+        [
+          'Please verify your author email for Alexandria Review.',
+          '',
+          verifyUrl,
+          '',
+          'Sincerely,',
+          'Alexandria Review',
+        ].join('\n')
+      );
+
+      return res.json({ ok: true });
+    }
+  );
+});
+
+app.get('/api/author/email/verify', (req, res) => {
+  const token = String(req.query.token || '').trim();
+
+  if (!token) return res.status(400).send('Missing token.');
+
+  db.query(
+    `UPDATE authors
+     SET email_verified = 1,
+         email_verified_at = NOW(),
+         email_verify_token = NULL
+     WHERE email_verify_token = ?`,
+    [token],
+    (err, result) => {
+      if (err) return res.status(500).send('Database error.');
+      if (!result.affectedRows) {
+        return res.status(400).send('Invalid or expired verification token.');
+      }
+
+      return res.send('Author email verified. You may close this window.');
+    }
+  );
+});
+
 
 app.post('/api/author/register', (req, res) => {
   const wallet = String(req.body?.wallet || '').trim().toLowerCase();
@@ -416,12 +588,15 @@ app.get('/api/author/orcid/login', (req, res) => {
   const state = `${nonce}:${wallet}`;
   const base = process.env.ORCID_BASE || 'https://orcid.org';
   const url = new URL(`${base}/oauth/authorize`);
-  url.searchParams.set('client_id', process.env.ORCID_CLIENT_ID);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', '/authenticate');
-  url.searchParams.set('redirect_uri', process.env.ORCID_REDIRECT_URI);
-  url.searchParams.set('state', state);
-  return res.json({ url: url.toString(), state });
+    url.searchParams.set('client_id', process.env.ORCID_CLIENT_ID);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', '/authenticate');
+    url.searchParams.set('redirect_uri', process.env.ORCID_REDIRECT_URI);
+    url.searchParams.set('state', state);
+    url.searchParams.set('prompt', 'login');
+    console.log("[AUTHOR ORCID LOGIN URL]", url.toString());
+
+      return res.json({ url: url.toString(), state });
 });
 
 app.post('/api/author/orcid/exchange', (req, res, next) => { req.url = '/api/orcid/exchange'; next(); });
