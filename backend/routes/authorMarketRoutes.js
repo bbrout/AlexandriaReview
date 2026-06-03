@@ -55,6 +55,19 @@ function reviewerAskMatchesSubmission(reviewerAsk, submission) {
   return askSections.has(subSection);
 }
 
+async function getAuthorAvailableEth(authorId) {
+  const rows = await q(
+    `SELECT running_available_eth
+     FROM author_escrow_transactions
+     WHERE author_id = ?
+     ORDER BY id DESC
+     LIMIT 1`,
+    [authorId]
+  );
+
+  return Number(rows?.[0]?.running_available_eth || 0);
+}
+
 async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
   if (!submissionId) {
     const submissions = await q(
@@ -327,6 +340,17 @@ router.post("/reviewer-market/bid", async (req, res) => {
     // One bid per submission: replace if somehow present
     await q(`DELETE FROM author_reviewer_bids WHERE submission_id = ?`, [submission.id]);
 
+    const availableEth = await getAuthorAvailableEth(author.id);
+
+    if (availableEth + 1e-12 < bidEth) {
+      return res.status(400).json({
+        ok: false,
+        error: "insufficient_available_escrow",
+        available_eth: availableEth,
+        required_eth: bidEth,
+      });
+    }
+
     const result = await q(
       `INSERT INTO author_reviewer_bids (
          author_id,
@@ -402,26 +426,37 @@ router.put("/reviewer-market/bid", async (req, res) => {
 
     const author = authors[0];
 
-const existingBidRows = await q(
-  `SELECT submission_id
-   FROM author_reviewer_bids
-   WHERE author_id = ?
-   LIMIT 1`,
-  [author.id]
-);
+    const existingBidRows = await q(
+      `SELECT submission_id
+      FROM author_reviewer_bids
+      WHERE author_id = ?
+      LIMIT 1`,
+      [author.id]
+    );
 
-if (!existingBidRows.length) {
-  return res.status(404).json({ ok: false, error: "no_author_bid_found" });
-}
+    if (!existingBidRows.length) {
+      return res.status(404).json({ ok: false, error: "no_author_bid_found" });
+    }
 
-const existingBid = existingBidRows[0];
+    const existingBid = existingBidRows[0];
 
-const result = await q(
-  `UPDATE author_reviewer_bids
-   SET bid_eth = ?, updated_at = NOW()
-   WHERE author_id = ?`,
-  [bidEth, author.id]
-);
+    const availableEth = await getAuthorAvailableEth(author.id);
+
+    if (availableEth + 1e-12 < bidEth) {
+      return res.status(400).json({
+        ok: false,
+        error: "insufficient_available_escrow",
+        available_eth: availableEth,
+        required_eth: bidEth,
+      });
+    }
+
+    const result = await q(
+      `UPDATE author_reviewer_bids
+      SET bid_eth = ?, updated_at = NOW()
+      WHERE author_id = ?`,
+      [bidEth, author.id]
+    );
 
 if (!result.affectedRows) {
   return res.status(404).json({ ok: false, error: "no_author_bid_found" });

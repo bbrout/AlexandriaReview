@@ -1693,6 +1693,11 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
 
       await ensureReviewerSelfAuthorBlacklist(reviewerId);
 
+      const marketResult = await runAuthorReviewerMarketMaker(db, {
+        sendMail,
+        BASE_URL,
+      });
+
       return res.json({ ok: true });
     } catch (e) {
       console.error("POST /reviewer/author-market/ask error:", e);
@@ -1729,6 +1734,11 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
 
       await ensureReviewerSelfAuthorBlacklist(reviewerId);
 
+      const marketResult = await runAuthorReviewerMarketMaker(db, {
+        sendMail,
+        BASE_URL,
+      });
+
       return res.json({ ok: true, starting_ask_eth: ask });
     } catch (e) {
       console.error("PUT /reviewer/author-market/ask error:", e);
@@ -1753,6 +1763,11 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
           message: "No active reviewer author-market ask found to delete.",
         });
       }
+
+      const marketResult = await runAuthorReviewerMarketMaker(db, {
+        sendMail,
+        BASE_URL,
+      });
 
       return res.json({
         ok: true,

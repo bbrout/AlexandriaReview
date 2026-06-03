@@ -1,5 +1,6 @@
 // backend/routes/proposalsRoutes.js
 import express from "express";
+import crypto from "crypto";
 
 export default function proposalsRouter(db, deps = {}) {
   const router = express.Router();
@@ -44,6 +45,71 @@ export default function proposalsRouter(db, deps = {}) {
       [blacklistId]
     );
   }
+
+async function sendAuthorReviewerRejectionEmail(blacklistId, rejectedBy) {
+  if (typeof sendMail !== "function") return;
+
+  const rows = await q(
+    `SELECT
+       arbl.id,
+       arbl.agreed_eth,
+       arbl.status_reason,
+       a.author_email,
+       r.email AS reviewer_email,
+       r.nickname AS reviewer_nickname,
+       s.paper_original_name
+     FROM author_reviewer_blacklist arbl
+     JOIN authors a ON a.id = arbl.author_id
+     JOIN reviewers r ON r.id = arbl.reviewer_id
+     JOIN submissions s ON s.id = arbl.submission_id
+     WHERE arbl.id = ?
+     LIMIT 1`,
+    [blacklistId]
+  );
+
+  if (!rows.length) return;
+
+  const row = rows[0];
+
+  const subject = "Alexandria Review – Review proposal rejected";
+
+  if (rejectedBy === "author" && row.reviewer_email) {
+    await sendMail(
+      row.reviewer_email,
+      subject,
+      [
+        "The author has rejected the proposed review contract.",
+        "",
+        `Submission: ${row.paper_original_name || "N/A"}`,
+        `Proposed amount: ${row.agreed_eth} ETH`,
+        "",
+        "This author-reviewer pair has been blacklisted from this proposal path.",
+        "",
+        "Sincerely,",
+        "Alexandria Review",
+      ].join("\n")
+    );
+  }
+
+  if (rejectedBy === "reviewer" && row.author_email) {
+    await sendMail(
+      row.author_email,
+      subject,
+      [
+        "The reviewer has rejected the proposed review contract.",
+        "",
+        `Reviewer: ${row.reviewer_nickname || "Reviewer"}`,
+        `Submission: ${row.paper_original_name || "N/A"}`,
+        `Proposed amount: ${row.agreed_eth} ETH`,
+        "",
+        "This author-reviewer pair has been blacklisted from this proposal path.",
+        "",
+        "Sincerely,",
+        "Alexandria Review",
+      ].join("\n")
+    );
+  }
+}
 
 
   async function getBlacklistIds(blacklistId) {
@@ -413,6 +479,319 @@ async function ensureContractFromBlacklist(blacklistId) {
     }
   }
 
+async function activateAuthorReviewerContract(blacklistId) {
+const rows = await q(
+  `SELECT
+     arbl.id,
+     arbl.author_id,
+     arbl.reviewer_id,
+     arbl.submission_id,
+     arbl.selected_journal_id,
+     arbl.agreed_eth
+   FROM author_reviewer_blacklist arbl
+   WHERE arbl.id = ?
+   LIMIT 1`,
+  [blacklistId]
+);
+
+  if (!rows.length) {
+    throw new Error("blacklist_row_not_found");
+  }
+
+  const bl = rows[0];
+const termsRows = await q(
+  `SELECT
+     turnaround_days,
+     max_revisions
+   FROM reviewer_terms
+   WHERE reviewer_id = ?
+   ORDER BY created_at DESC, id DESC
+   LIMIT 1`,
+  [bl.reviewer_id]
+);
+
+const terms = termsRows[0] || {};
+const turnaroundDays = terms.turnaround_days || null;
+const maxRevisions = terms.max_revisions || null;
+  const agreedEth = Number(bl.agreed_eth);
+
+  if (!Number.isFinite(agreedEth) || agreedEth <= 0) {
+    throw new Error("invalid_agreed_eth");
+  }
+
+  // Idempotency: if contract already exists, do not create/lock twice.
+  const existingContracts = await q(
+    `SELECT id
+     FROM author_reviewer_contracts
+     WHERE created_from_blacklist_id = ?
+     LIMIT 1`,
+    [blacklistId]
+  );
+
+  let contractId = existingContracts?.[0]?.id || null;
+
+
+if (!contractId) {
+  const reviewerSubmissionToken = crypto.randomBytes(32).toString("hex");
+  const reviewerAbstractToken = crypto.randomBytes(32).toString("hex");
+
+  const result = await q(
+    `INSERT INTO author_reviewer_contracts
+       (
+         author_id,
+         reviewer_id,
+         submission_id,
+         selected_journal_id,
+         agreed_eth,
+         contract_status,
+         created_from_blacklist_id,
+         escrow_locked,
+         created_at,
+         updated_at,
+         turnaround_days,
+         max_revisions,
+         activated_at,
+         review_due_at,
+         reviewer_submission_token,
+         reviewer_abstract_token
+       )
+     VALUES (
+       ?, ?, ?, ?, ?,
+       'active',
+       ?, 0,
+       NOW(), NOW(),
+       ?, ?,
+       NOW(),
+       DATE_ADD(NOW(), INTERVAL ? DAY),
+       ?, ?
+     )`,
+    [
+      bl.author_id,
+      bl.reviewer_id,
+      bl.submission_id,
+      bl.selected_journal_id || null,
+      bl.agreed_eth,
+      blacklistId,
+      turnaroundDays,
+      maxRevisions,
+      turnaroundDays || 0,
+      reviewerSubmissionToken,
+      reviewerAbstractToken,
+    ]
+  );
+
+  contractId = result.insertId;
+}
+
+  // Check whether escrow already locked for this contract.
+  const existingLocks = await q(
+    `SELECT id
+     FROM author_escrow_transactions
+     WHERE source_table = 'author_reviewer_contracts'
+       AND source_id = ?
+       AND transaction_type = 'contract_lock'
+     LIMIT 1`,
+    [contractId]
+  );
+
+  if (!existingLocks.length) {
+    const lastRows = await q(
+      `SELECT
+         running_balance_eth,
+         running_locked_eth,
+         running_available_eth
+       FROM author_escrow_transactions
+       WHERE author_id = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+      [bl.author_id]
+    );
+
+    const last = lastRows[0] || {
+      running_balance_eth: 0,
+      running_locked_eth: 0,
+      running_available_eth: 0,
+    };
+
+    const balance = Number(last.running_balance_eth || 0);
+    const locked = Number(last.running_locked_eth || 0);
+    const available = Number(last.running_available_eth || 0);
+
+    if (available + 1e-12 < agreedEth) {
+      throw new Error("insufficient_author_available_escrow");
+    }
+
+    const newLocked = locked + agreedEth;
+    const newAvailable = available - agreedEth;
+
+    await q(
+      `INSERT INTO author_escrow_transactions
+         (
+           author_id,
+           created_by,
+           transaction_type,
+           source_table,
+           source_id,
+           debit_eth,
+           credit_eth,
+           gross_eth,
+           gas_eth,
+           lock_delta_eth,
+           running_balance_eth,
+           running_locked_eth,
+           running_available_eth,
+           notes
+         )
+       VALUES
+         (?, 'system', 'contract_lock',
+          'author_reviewer_contracts', ?,
+          0, 0, ?, 0, ?,
+          ?, ?, ?,
+          ?)`,
+      [
+        bl.author_id,
+        contractId,
+        bl.agreed_eth,
+        bl.agreed_eth,
+        balance,
+        newLocked,
+        newAvailable,
+        `Contract #${contractId} activated. ${bl.agreed_eth} ETH locked for author-reviewer review contract.`,
+      ]
+    );
+
+    await q(
+      `UPDATE author_reviewer_contracts
+       SET escrow_locked = 1,
+           escrow_locked_at = NOW(),
+           updated_at = NOW()
+       WHERE id = ?`,
+      [contractId]
+    );
+  }
+
+  await q(
+    `UPDATE author_reviewer_blacklist
+     SET status = 'active',
+         status_reason = 'both_accepted',
+         last_status_at = NOW()
+     WHERE id = ?`,
+    [blacklistId]
+  );
+
+  await sendAuthorReviewerContractActiveEmail(contractId);
+
+  return contractId;
+}
+
+async function sendAuthorReviewerContractActiveEmail(contractId) {
+  if (typeof sendMail !== "function") return;
+
+  const rows = await q(
+    `SELECT
+       arc.id AS contract_id,
+       arc.agreed_eth,
+       arc.created_at,
+       arc.author_id,
+       arc.reviewer_id,
+       arc.submission_id,
+       arc.selected_journal_id,
+       arc.turnaround_days,
+       arc.max_revisions,
+       arc.reviewer_submission_token,
+       arc.reviewer_abstract_token,
+       a.author_email,
+       r.email AS reviewer_email,
+       r.nickname AS reviewer_nickname,
+       s.paper_original_name,
+       j.name AS journal_name
+     FROM author_reviewer_contracts arc
+     JOIN authors a ON a.id = arc.author_id
+     JOIN reviewers r ON r.id = arc.reviewer_id
+     JOIN submissions s ON s.id = arc.submission_id
+     LEFT JOIN journals j ON j.id = arc.selected_journal_id
+     WHERE arc.id = ?
+     LIMIT 1`,
+    [contractId]
+  );
+
+  if (!rows.length) return;
+
+  const c = rows[0];
+
+const apiBase =
+  process.env.API_BASE_URL || "https://ar-api.alexandriareview.org";
+
+const submissionUrl =
+  `${apiBase}/api/proposals/author-reviewer/reviewer/submission?token=${c.reviewer_submission_token}`;
+
+const abstractUrl =
+  `${apiBase}/api/proposals/author-reviewer/reviewer/contract-abstract?token=${c.reviewer_abstract_token}`;
+
+  const subject = `Alexandria Review – Contract #${c.contract_id} is now active`;
+
+const common = [
+  `Contract #${c.contract_id} is now active.`,
+  "",
+  `Submission: ${c.paper_original_name || "N/A"}`,
+  `Selected Journal: ${c.journal_name || "N/A"}`,
+  `Reviewer: ${c.reviewer_nickname || "Reviewer"}`,
+  `Agreed Amount: ${c.agreed_eth} ETH`,
+  `Turnaround Period: ${c.turnaround_days} days`,
+  `Maximum Revisions: ${c.max_revisions}`,
+  "",
+  "The Author and Reviewer have mutually agreed to enter into this review contract.",
+  "",
+  "The Reviewer will receive access to the submission immediately.",
+  "",
+  `The Reviewer shall, within ${c.turnaround_days} days, either:`,
+  "",
+  "1. Submit a review and forward the submission and review to the selected Journal; or",
+  "2. Request revisions from the Author.",
+  "",
+  `If revisions are requested, the Author shall respond within ${c.turnaround_days} days.`,
+  "",
+  `This review and revision cycle may continue up to a maximum of ${c.max_revisions} revisions.`,
+  "",
+  "The Reviewer may end the cycle at any time by preparing a final review. The final review becomes permanently attached to the submission and is forwarded together with the submission to the Journal selected by the Author.",
+  "",
+  "The Author may cancel this contract at any time before the final review is completed.",
+  "",
+  "If the submission is forwarded to the selected Journal, the agreed compensation will be released according to the terms of the contract.",
+  "",
+  "If the Reviewer fails to meet a contractual deadline, the contract will be terminated, all locked funds will be returned to the Author, and the Author and Reviewer will be blacklisted from each other.",
+  "",
+  "If the Author fails to meet a contractual deadline or cancels the contract, the contract will be terminated. Compensation for completed work may be released to the Reviewer, with any remaining funds returned to the Author.",
+  "",
+  "Back up all submissions, reviews, and revisions. Alexandria Review does not permanently store submission files after contract completion.",
+  "",
+  "No response is required to this email.",
+  "",
+  "Sincerely,",
+  "Alexandria Review",
+].join("\n");
+  if (c.author_email) {
+    await sendMail(c.author_email, subject, common);
+  }
+
+if (c.reviewer_email) {
+  const reviewerBody = [
+    common,
+    "",
+    "Download Links",
+    "",
+    "Abstract:",
+    abstractUrl,
+    "",
+    "Submission:",
+    submissionUrl,
+  ].join("\n");
+
+  await sendMail(c.reviewer_email, subject, reviewerBody);
+}
+}
+
+
   // ---------------------------------------------------------------------------
   // REVIEWER decision handlers
   // ---------------------------------------------------------------------------
@@ -774,6 +1153,7 @@ async function ensureContractFromBlacklist(blacklistId) {
       );
 
       await clearAuthorReviewerAuthorTokens(row.id);
+      await sendAuthorReviewerRejectionEmail(row.id, "author");
 
       return sendHtml(
         res,
@@ -839,24 +1219,35 @@ if (row.status === "pending") {
 </html>`);
 }
 
-    if (row.status === "R_accepted") {
-      await q(
-        `UPDATE author_reviewer_blacklist
-         SET status = 'active',
-             status_reason = 'both_accepted',
-             last_status_at = NOW()
-         WHERE id = ?`,
-        [row.id]
-      );
+if (row.status === "R_accepted") {
+  const journals = await loadCompatibleAuthorReviewerJournals(row.id);
 
-      await clearAuthorReviewerAuthorTokens(row.id);
-      await clearAuthorReviewerReviewerTokens(row.id);
+  if (!journals.length) {
+    return sendHtml(
+      res,
+      "No compatible journal could be found for this proposal. Please contact Alexandria Review."
+    );
+  }
 
-      return sendHtml(
-        res,
-        "Thank you. Both sides have accepted. The review contract is now active. You may close this window."
-      );
-    }
+  const selectedJournalId = journals[0].id;
+
+  await q(
+    `UPDATE author_reviewer_blacklist
+     SET selected_journal_id = ?
+     WHERE id = ?`,
+    [selectedJournalId, row.id]
+  );
+
+  const contractId = await activateAuthorReviewerContract(row.id);
+
+  await clearAuthorReviewerAuthorTokens(row.id);
+  await clearAuthorReviewerReviewerTokens(row.id);
+
+  return sendHtml(
+    res,
+    `Thank you. Both sides have accepted. Contract #${contractId} is now active. You may close this window.`
+  );
+}
 
     return sendHtml(res, "Your response has been recorded. You may close this window.");
   }
@@ -899,7 +1290,7 @@ if (row.status === "pending") {
       );
 
       await clearAuthorReviewerReviewerTokens(row.id);
-
+      await sendAuthorReviewerRejectionEmail(row.id, "reviewer");
       return sendHtml(
         res,
         "You have rejected this proposal. The author-reviewer pair is now blacklisted. You may close this window."
@@ -923,24 +1314,31 @@ if (row.status === "pending") {
       );
     }
 
-    if (row.status === "A_accepted") {
-      await q(
-        `UPDATE author_reviewer_blacklist
-         SET status = 'active',
-             status_reason = 'both_accepted',
-             last_status_at = NOW()
-         WHERE id = ?`,
-        [row.id]
-      );
+if (row.status === "A_accepted") {
+const checkRows = await q(
+  `SELECT selected_journal_id
+   FROM author_reviewer_blacklist
+   WHERE id = ?
+   LIMIT 1`,
+  [row.id]
+);
 
-      await clearAuthorReviewerAuthorTokens(row.id);
-      await clearAuthorReviewerReviewerTokens(row.id);
+if (!checkRows?.[0]?.selected_journal_id) {
+  return sendHtml(
+    res,
+    "No journal has been selected for this proposal. The contract cannot be activated."
+  );
+}
+  const contractId = await activateAuthorReviewerContract(row.id);
 
-      return sendHtml(
-        res,
-        "Thank you. Both sides have accepted. The review contract is now active. You may close this window."
-      );
-    }
+  await clearAuthorReviewerAuthorTokens(row.id);
+  await clearAuthorReviewerReviewerTokens(row.id);
+
+  return sendHtml(
+    res,
+    `Thank you. Both sides have accepted. Contract #${contractId} is now active. You may close this window.`
+  );
+}
 
     return sendHtml(res, "Your response has been recorded. You may close this window.");
   }
@@ -1038,6 +1436,117 @@ if (row.status === "pending") {
       return res.status(500).send("Server error while loading abstract.");
     }
   });
+
+router.get("/author-reviewer/reviewer/contract-abstract", async (req, res) => {
+  try {
+    const token = String(req.query.token || "").trim();
+    if (!token) return res.status(400).send("Missing token.");
+
+    const rows = await q(
+      `SELECT
+         arc.id,
+         abs.abstract_storage_path,
+         abs.abstract_original_name
+       FROM author_reviewer_contracts arc
+       JOIN abstracts abs
+         ON abs.submission_id = arc.submission_id
+       WHERE arc.reviewer_abstract_token = ?
+         AND arc.contract_status = 'active'
+       LIMIT 1`,
+      [token]
+    );
+
+    if (!rows.length) {
+      return res.status(404).send("Abstract not found or contract is not active.");
+    }
+
+    const row = rows[0];
+
+    const path = await import("path");
+    const fs = await import("fs");
+
+    const UPLOAD_ROOT = process.env.UPLOAD_ROOT
+      ? path.default.resolve(process.env.UPLOAD_ROOT)
+      : "/var/lib/alexandria-review/uploads";
+
+    const uploadsRoot = path.default.resolve(UPLOAD_ROOT);
+    const fullPath = path.default.resolve(uploadsRoot, row.abstract_storage_path);
+
+    if (!fullPath.startsWith(uploadsRoot)) {
+      return res.status(403).send("Invalid file path.");
+    }
+
+    if (!fs.default.existsSync(fullPath)) {
+      return res.status(404).send("Abstract file not found on server.");
+    }
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${row.abstract_original_name || "abstract.pdf"}"`
+    );
+
+    return fs.default.createReadStream(fullPath).pipe(res);
+  } catch (e) {
+    console.error("[proposals] reviewer contract abstract error", e);
+    return res.status(500).send("Server error while loading abstract.");
+  }
+});
+
+router.get("/author-reviewer/reviewer/submission", async (req, res) => {
+  try {
+    const token = String(req.query.token || "").trim();
+    if (!token) return res.status(400).send("Missing token.");
+
+    const rows = await q(
+      `SELECT
+         arc.id,
+         s.paper_storage_path,
+         s.paper_original_name
+       FROM author_reviewer_contracts arc
+       JOIN submissions s ON s.id = arc.submission_id
+       WHERE arc.reviewer_submission_token = ?
+         AND arc.contract_status = 'active'
+       LIMIT 1`,
+      [token]
+    );
+
+    if (!rows.length) {
+      return res.status(404).send("Submission not found or contract is not active.");
+    }
+
+    const row = rows[0];
+
+    const path = await import("path");
+    const fs = await import("fs");
+
+    const UPLOAD_ROOT = process.env.UPLOAD_ROOT
+      ? path.default.resolve(process.env.UPLOAD_ROOT)
+      : "/var/lib/alexandria-review/uploads";
+
+    const uploadsRoot = path.default.resolve(UPLOAD_ROOT);
+    const fullPath = path.default.resolve(uploadsRoot, row.paper_storage_path);
+
+    if (!fullPath.startsWith(uploadsRoot)) {
+      return res.status(403).send("Invalid file path.");
+    }
+
+    if (!fs.default.existsSync(fullPath)) {
+      return res.status(404).send("Submission file not found on server.");
+    }
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${row.paper_original_name || "submission.pdf"}"`
+    );
+
+    return fs.default.createReadStream(fullPath).pipe(res);
+  } catch (e) {
+    console.error("[proposals] reviewer submission error", e);
+    return res.status(500).send("Server error while loading submission.");
+  }
+});
 
 router.post(
   "/author-reviewer/author/accept-journal",
