@@ -254,6 +254,10 @@ export default function ReviewerDashboardPage() {
                 Reviewer Author Market
               </button>
 
+              <button onClick={() => navigate("/reviewer/reviews")}>
+                Manage Reviews
+              </button>
+
               <button
                 onClick={() => navigate("/")}
                 className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"

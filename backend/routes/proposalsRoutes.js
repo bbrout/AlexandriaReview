@@ -1384,10 +1384,10 @@ if (!checkRows?.[0]?.selected_journal_id) {
         SELECT
           arbl.id,
           arbl.submission_id,
-          abs.abstract_storage_path,
-          abs.abstract_original_name
+          s.abstract_storage_path,
+          s.abstract_original_name
         FROM author_reviewer_blacklist arbl
-        JOIN abstracts abs
+        JOIN submissions s
           ON abs.submission_id = arbl.submission_id
         WHERE arbl.reviewer_accept_token = ?
            OR arbl.reviewer_reject_token = ?
@@ -1445,11 +1445,11 @@ router.get("/author-reviewer/reviewer/contract-abstract", async (req, res) => {
     const rows = await q(
       `SELECT
          arc.id,
-         abs.abstract_storage_path,
-         abs.abstract_original_name
+         s.abstract_storage_path,
+         s.abstract_original_name
        FROM author_reviewer_contracts arc
-       JOIN abstracts abs
-         ON abs.submission_id = arc.submission_id
+       JOIN submission s
+         ON s.id = arc.submission_id
        WHERE arc.reviewer_abstract_token = ?
          AND arc.contract_status = 'active'
        LIMIT 1`,

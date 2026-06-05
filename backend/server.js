@@ -29,6 +29,8 @@ import authorMarketRouter from "./routes/authorMarketRoutes.js";
 import authorSubmissionsRouter from "./routes/authorSubmissionsRoutes.js";
 import authorEscrowRoutes from "./routes/authorEscrowRoutes.js";
 import authorTermsRoutes from "./routes/authorTermsRoutes.js";
+import reviewerReviewRoutes from "./routes/reviewerReviewRoutes.js";
+
 
 // ...
 
@@ -250,6 +252,7 @@ app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
 app.use("/api/proposals", proposalsRouter(db, { sendMail, BASE_URL }));
 app.use("/api/author", authorMarketRouter(db, { sendMail, BASE_URL }));
 app.use("/api/author/submissions", authorSubmissionsRouter(db));
+app.use("/api", reviewerReviewRoutes(db, deps));
 
 app.get("/api/__whoami", (req, res) => {
   res.json({
@@ -471,27 +474,53 @@ app.get('/api/author/status', (req, res) => {
 });
 
 app.get('/api/check-author/:wallet', (req, res) => {
-  const wallet = String(req.params.wallet || '').trim().toLowerCase();
+  const wallet = String(req.params.wallet || '').trim();
   res.setHeader('Cache-Control', 'no-store');
-  if (DEBUG) console.log('[DEBUG] /api/check-author', wallet);
+
+  console.log("[CHECK-AUTHOR] incoming wallet:", wallet);
 
   db.query(
-    'SELECT wallet, orcid_id, author_email, email_verified FROM authors WHERE wallet = ? LIMIT 1',
+    `SELECT id, wallet, orcid_id, author_email, email_verified
+     FROM authors
+     WHERE wallet = ?
+     LIMIT 1`,
     [wallet],
     (err, rows) => {
-    if (err) return res.status(500).json({ error: 'db_error' });
-    if (!rows || rows.length === 0) return res.status(404).json({ exists: false });
-    const a = rows[0];
-    if (DEBUG) console.log('[DEBUG] check-author hit', { wallet: a.wallet, orcid_id: a.orcid_id });
-    return res.json({
-      exists: true,
-      wallet: a.wallet,
-      orcidId: a.orcid_id,
-      authorEmail: a.author_email || "",
-      emailVerified: !!a.email_verified,
-    });
-  });
+      if (err) {
+        console.error("[CHECK-AUTHOR] db error:", err);
+        return res.status(500).json({ ok: false, error: 'db_error' });
+      }
 
+      if (!rows || rows.length === 0) {
+        return res.status(404).json({
+          ok: false,
+          exists: false,
+          found: false,
+        });
+      }
+
+      const a = rows[0];
+
+      return res.json({
+        ok: true,
+        exists: true,
+        found: true,
+        id: a.id,
+        author_id: a.id,
+        wallet: a.wallet,
+        orcid_id: a.orcid_id,
+        orcidId: a.orcid_id,
+        author_email: a.author_email || "",
+        authorEmail: a.author_email || "",
+        email_verified: !!a.email_verified,
+        emailVerified: !!a.email_verified,
+      });
+if (DEBUG) {
+  console.log("[DEBUG] rows returned:", rows?.length || 0);
+  console.log("[DEBUG] rows:", rows);
+}
+    }
+  );
 });
 
 app.post('/api/author/email/request-verification', (req, res) => {

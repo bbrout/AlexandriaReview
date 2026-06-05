@@ -187,7 +187,8 @@ export default function AuthorSubmissionUpload() {
   // ----------------------------
   const [paperFile, setPaperFile] = useState(null);
   const [abstractFile, setAbstractFile] = useState(null);
-  const [zipFile, setZipFile] = useState(null);
+  const [title, setTitle] = useState("");
+  const [authorNames, setAuthorNames] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [fieldError, setFieldError] = useState("");
@@ -205,6 +206,10 @@ export default function AuthorSubmissionUpload() {
       setFieldError("Paper PDF and Abstract PDF are required.");
       return;
     }
+    if (!title.trim() || !authorNames.trim()) {
+      setFieldError("Title and author names/affiliations are required.");
+      return;
+    }
 
     setSaving(true);
     try {
@@ -217,7 +222,8 @@ export default function AuthorSubmissionUpload() {
 
       form.append("paper", paperFile);
       form.append("abstract", abstractFile);
-      if (zipFile) form.append("zip", zipFile);
+      form.append("title", title.trim());
+      form.append("author_names", authorNames.trim());
 
       const resp = await api("/api/author/submissions/upload", {
         method: "POST",
@@ -264,6 +270,59 @@ export default function AuthorSubmissionUpload() {
               <p>
                 <span className="font-semibold">ORCID ID:</span> {db.orcid_id}
               </p>
+            </div>
+
+            <div className="flex flex-wrap gap-3 mb-6">
+              <button
+                onClick={() => navigate("/author-dashboard")}
+                className="px-4 py-2 rounded bg-gray-300 hover:bg-gray-400 text-sm"
+              >
+                Back to Author Dashboard
+              </button>
+
+              <button
+                onClick={() => navigate("/author/manage-submissions")}
+                className="px-4 py-2 rounded bg-gray-300 hover:bg-gray-400 text-sm"
+              >
+                Back to Manage Submissions
+              </button>
+            </div>
+
+            <div className="rounded-xl border bg-white p-6 shadow-sm mb-6">
+              <h2 className="text-lg font-semibold mb-4">Title and Authors</h2>
+
+              <p className="text-sm text-gray-700 mb-4">
+                Do not include author names, affiliations, ORCID IDs, email addresses,
+                acknowledgements, or other identity markers in the submission or abstract.
+                Do not include the abstract inside the submission PDF. Keep title, author
+                information, abstract, and anonymous submission separate.
+              </p>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Title *</label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="w-full border rounded p-2 text-sm"
+                    placeholder="Enter submission title"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium mb-1">
+                    Author names and affiliations *
+                  </label>
+                  <textarea
+                    value={authorNames}
+                    onChange={(e) => setAuthorNames(e.target.value)}
+                    rows={6}
+                    className="w-full border rounded p-2 text-sm"
+                    placeholder={"Example:\nBruce Rout — Independent Researcher\nJane Doe — University X"}
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="rounded-xl border bg-white p-6 shadow-sm mb-6">
@@ -337,28 +396,18 @@ export default function AuthorSubmissionUpload() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium mb-1">Abstract (PDF) *</label>
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
-                  />
-                </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Abstract (PDF) *</label>
+              <input
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
+              />
+            </div>
 
-                <div>
-                  <label className="block text-sm font-medium mb-1">
-                    Optional source bundle (ZIP)
-                  </label>
-                  <input
-                    type="file"
-                    accept=".zip,application/zip,application/x-zip-compressed"
-                    onChange={(e) => setZipFile(e.target.files?.[0] || null)}
-                  />
-                </div>
-              </div>
+            </div>
 
-              {fieldError && (
+            {fieldError && (
                 <div className="bg-red-100 border border-red-400 text-red-700 text-sm p-2 rounded mt-4">
                   {fieldError}
                 </div>
@@ -399,7 +448,6 @@ export default function AuthorSubmissionUpload() {
                     sectionCode,
                     paper: paperFile?.name || null,
                     abstract: abstractFile?.name || null,
-                    zip: zipFile?.name || null,
                   },
                   null,
                   2

@@ -57,11 +57,10 @@ async function loadOpenAuthorBids(q) {
       arb.class_code,
       arb.division_code,
       arb.section_code,
-      s.paper_original_name AS title,
-      a.abstract_original_name AS abstract_name
+      s.paper_original_name AS submission_name,
+      s.abstract_original_name AS abstract_name
       FROM author_reviewer_bids arb
       JOIN submissions s ON s.id = arb.submission_id
-      LEFT JOIN abstracts a ON a.submission_id = s.id
     WHERE NOT EXISTS (
       SELECT 1
       FROM author_reviewer_blacklist x
