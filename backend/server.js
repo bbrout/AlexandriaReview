@@ -251,7 +251,7 @@ app.use("/api/dewey", deweyRouter(db));
 app.use("/api/market", reviewerJournalMarketRoutes(db, { sendMail, BASE_URL }));
 app.use("/api/proposals", proposalsRouter(db, { sendMail, BASE_URL }));
 app.use("/api/author", authorMarketRouter(db, { sendMail, BASE_URL }));
-app.use("/api/author/submissions", authorSubmissionsRouter(db));
+app.use("/api/author/submissions", authorSubmissionsRouter(db, { sendMail }));
 app.use("/api", reviewerReviewRoutes(db, deps));
 
 app.get("/api/__whoami", (req, res) => {

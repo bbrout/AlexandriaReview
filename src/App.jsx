@@ -32,6 +32,7 @@ const ReviewerMarketPage      = lazy(() => import("./pages/reviewer/ReviewerMark
 const ReviewerAuthorMarketPage= lazy(() => import("./pages/reviewer/ReviewerAuthorMarketPage.jsx"));
 const ReviewerReviewsPage     = lazy(() => import("./pages/reviewer/ReviewerReviewsPage"));
 const ReviewerRequestRevisionPage=lazy(() => import("./pages/reviewer/ReviewerRequestRevisionPage"));
+const AuthorRevisionUploadPage= lazy(() => import("./pages/author/AuthorRevisionUploadPage"));
 
 // Library
 const LibraryLandingPage     = lazy(() => import("./pages/library/LibraryLandingPage.jsx"));
@@ -107,6 +108,7 @@ export default function App() {
             <Route path="/reviewer/author-market" element={<ReviewerAuthorMarketPage />} />
             <Route path="/reviewer/reviews" element={<ReviewerReviewsPage />} />
             <Route path="/reviewer/request-revision" element={<ReviewerRequestRevisionPage />} />
+            <Route path="/author/revision-upload" element={<AuthorRevisionUploadPage />} />
 
             {/* Library */}
             <Route path="/library/landing" element={<LibraryLandingPage />} />

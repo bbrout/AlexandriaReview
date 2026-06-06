@@ -130,6 +130,12 @@ export default function AuthorManageSubmissions() {
                 Upload Submission
               </button>
               <button
+                onClick={() => navigate("/author/revision-upload")}
+                className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm"
+              >
+                Upload Revision
+              </button>
+              <button
                 onClick={() => navigate("/author/submission")}
                 className="py-2 px-4 bg-green-600 hover:bg-green-700 text-white rounded-lg"
               >

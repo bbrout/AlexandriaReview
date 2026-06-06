@@ -1388,7 +1388,7 @@ if (!checkRows?.[0]?.selected_journal_id) {
           s.abstract_original_name
         FROM author_reviewer_blacklist arbl
         JOIN submissions s
-          ON abs.submission_id = arbl.submission_id
+          ON s.id = arbl.submission_id
         WHERE arbl.reviewer_accept_token = ?
            OR arbl.reviewer_reject_token = ?
         LIMIT 1
@@ -1448,7 +1448,7 @@ router.get("/author-reviewer/reviewer/contract-abstract", async (req, res) => {
          s.abstract_storage_path,
          s.abstract_original_name
        FROM author_reviewer_contracts arc
-       JOIN submission s
+       JOIN submissions s
          ON s.id = arc.submission_id
        WHERE arc.reviewer_abstract_token = ?
          AND arc.contract_status = 'active'
