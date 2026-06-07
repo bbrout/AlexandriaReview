@@ -93,42 +93,44 @@ prune_snaps() {
   echo "⬇️  Fetching all branches/tags..."
   git fetch --all --tags --prune
 
-  # ---- TAGS ----
-  # Tags are named backup-YYYYMMDD-HHMMSS; lexical sort == chronological
   mapfile -t all_tags < <(git tag --list 'backup-*' | sort)
   local tag_count="${#all_tags[@]}"
 
   if (( tag_count > keep )); then
     local to_delete_count=$(( tag_count - keep ))
-    echo "🏷️  Pruning $to_delete_count old tag(s) (keeping $keep most recent):"
-    # delete oldest first
-    for t in "${all_tags[@]:0:to_delete_count}"; do
-      echo "  - deleting tag: $t"
+    local old_tags=("${all_tags[@]:0:to_delete_count}")
+
+    echo "🏷️  Deleting $to_delete_count old local tag(s)..."
+    for t in "${old_tags[@]}"; do
+      echo "  - local tag: $t"
       git tag -d "$t" || true
-      git push origin ":refs/tags/$t" || true
     done
+
+    echo "⬆️  Deleting old remote tag(s) in one push..."
+    git push origin "${old_tags[@]/#/:refs/tags/}" || true
   else
     echo "🏷️  No old tags to prune (have $tag_count, keep $keep)."
   fi
 
-  # ---- REMOTE BRANCHES ----
-  # Remote branches are origin/backup/YYYYMMDD-HHMMSS; lexical sort == chronological
-  mapfile -t all_rbranches < <(git branch -r --list 'origin/backup/*' | sed 's#^ *origin/##' | sort)
+  mapfile -t all_rbranches < <(
+    git branch -r --list 'origin/backup/*' |
+    sed 's#^ *origin/##' |
+    sort
+  )
+
   local rb_count="${#all_rbranches[@]}"
 
   if (( rb_count > keep )); then
     local to_delete_rb=$(( rb_count - keep ))
-    echo "🌿  Pruning $to_delete_rb old remote branch(es) (keeping $keep most recent):"
-    for b in "${all_rbranches[@]:0:to_delete_rb}"; do
-      echo "  - deleting remote branch: $b"
-      git push origin --delete "$b" || true
-      # If a local branch with the same name exists, delete it too
-      if git show-ref --verify --quiet "refs/heads/${b#backup/}"; then
-        echo "    • deleting local branch: ${b#backup/}"
-        git branch -D "${b#backup/}" || true
-      fi
+    local old_branches=("${all_rbranches[@]:0:to_delete_rb}")
+
+    echo "🌿  Deleting $to_delete_rb old remote branch(es) in one push..."
+    git push origin "${old_branches[@]/#/:}" || true
+
+    echo "🌿  Cleaning matching local branches..."
+    for b in "${old_branches[@]}"; do
       if git show-ref --verify --quiet "refs/heads/$b"; then
-        echo "    • deleting local branch: $b"
+        echo "  - local branch: $b"
         git branch -D "$b" || true
       fi
     done

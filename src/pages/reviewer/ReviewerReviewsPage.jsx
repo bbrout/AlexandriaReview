@@ -137,7 +137,12 @@ export default function ReviewerReviewsPage() {
               Request Revision
             </button>
 
-            <button disabled>Upload Final Review</button>
+             <button
+               onClick={() => navigate(`/reviewer/reviews/${c.contract_id}/final-review`)}
+             >
+               Upload Final Review
+            </button>
+
           </section>
         ))
       )}

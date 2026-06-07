@@ -20,6 +20,7 @@ const AuthorFundingPage      = lazy(() => import("./pages/author/AuthorFundingPa
 const AuthorTermsPage        = lazy(() => import("./pages/author/AuthorTermsPage.jsx"));
 const AuthorJournalSelection = lazy(() => import("./pages/author/AuthorJournalSelectionPage.jsx"));
 const AuthorManageBid        = lazy(() => import("./pages/author/AuthorManageBidPage.jsx"));
+const AuthorRevisionUploadPage= lazy(() => import("./pages/author/AuthorRevisionUploadPage"));
 
 
 // Reviewer
@@ -32,7 +33,7 @@ const ReviewerMarketPage      = lazy(() => import("./pages/reviewer/ReviewerMark
 const ReviewerAuthorMarketPage= lazy(() => import("./pages/reviewer/ReviewerAuthorMarketPage.jsx"));
 const ReviewerReviewsPage     = lazy(() => import("./pages/reviewer/ReviewerReviewsPage"));
 const ReviewerRequestRevisionPage=lazy(() => import("./pages/reviewer/ReviewerRequestRevisionPage"));
-const AuthorRevisionUploadPage= lazy(() => import("./pages/author/AuthorRevisionUploadPage"));
+const ReviewerFinalReviewPage = lazy(() => import("./pages/reviewer/ReviewerFinalReviewPage"));
 
 // Library
 const LibraryLandingPage     = lazy(() => import("./pages/library/LibraryLandingPage.jsx"));
@@ -96,6 +97,7 @@ export default function App() {
             <Route path="/author/terms" element={<AuthorTermsPage />} />
             <Route path="/author/journal-selection" element={<AuthorJournalSelection />} />
             <Route path="/author/manage-bid" element={<AuthorManageBid />} />
+            <Route path="/author/revision-upload" element={<AuthorRevisionUploadPage />} />
 
             {/* Reviewer */}
             <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />
@@ -108,7 +110,7 @@ export default function App() {
             <Route path="/reviewer/author-market" element={<ReviewerAuthorMarketPage />} />
             <Route path="/reviewer/reviews" element={<ReviewerReviewsPage />} />
             <Route path="/reviewer/request-revision" element={<ReviewerRequestRevisionPage />} />
-            <Route path="/author/revision-upload" element={<AuthorRevisionUploadPage />} />
+            <Route path="/reviewer/reviews/:contractId/final-review" element={<ReviewerFinalReviewPage />}/>
 
             {/* Library */}
             <Route path="/library/landing" element={<LibraryLandingPage />} />

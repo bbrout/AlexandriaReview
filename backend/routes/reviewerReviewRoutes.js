@@ -211,5 +211,107 @@ export default function reviewerReviewRoutes(db, deps = {}) {
     }
   });
 
+router.get("/reviewer/reviews/:contractId/final-review/context", async (req, res) => {
+  try {
+    const contractId = Number(req.params.contractId || 0);
+    const wallet = String(req.query.wallet || "").trim();
+
+    if (!contractId) {
+      return res.status(400).json({ ok: false, error: "invalid_contract_id" });
+    }
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "missing_wallet" });
+    }
+
+    const rows = await q(
+      `SELECT
+         arc.id AS contract_id,
+         arc.author_id,
+         arc.reviewer_id,
+         arc.submission_id,
+         arc.selected_journal_id,
+         arc.agreed_eth,
+         arc.turnaround_days,
+         arc.max_revisions,
+         arc.current_revision,
+         arc.contract_status,
+         arc.review_due_at,
+
+         r.nickname AS reviewer_nickname,
+         r.email AS reviewer_email,
+         r.wallet_address AS reviewer_wallet,
+
+         s.paper_original_name,
+         s.paper_storage_path,
+         s.abstract_storage_path,
+         s.title_storage_path,
+         s.names_storage_path,
+
+         j.id AS journal_id,
+         j.name AS journal_name,
+         j.slug AS journal_slug,
+         j.contact_email AS journal_contact_email,
+         j.ojs_base_url,
+         j.ojs_enabled,
+         j.ojs_section_default_id,
+         j.ojs_section_unacceptable_id,
+         j.ojs_publish_mode
+       FROM author_reviewer_contracts arc
+       JOIN reviewers r
+         ON r.id = arc.reviewer_id
+       JOIN submissions s
+         ON s.id = arc.submission_id
+       LEFT JOIN journals j
+         ON j.id = arc.selected_journal_id
+       WHERE arc.id = ?
+         AND LOWER(r.wallet_address) = LOWER(?)
+         AND arc.contract_status = 'active'
+       LIMIT 1`,
+      [contractId, wallet]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "active_contract_not_found_for_reviewer",
+      });
+    }
+
+    const c = rows[0];
+
+    const events = await q(
+      `SELECT
+         id,
+         actor_role,
+         event_type,
+         revision_number,
+         message,
+         created_at
+       FROM author_reviewer_contract_events
+       WHERE contract_id = ?
+       ORDER BY id ASC`,
+      [contractId]
+    );
+
+    return res.json({
+      ok: true,
+      contract: c,
+      events,
+      warning: [
+        "This is the final review.",
+        "Once submitted, it cannot be revised or withdrawn through Alexandria Review.",
+        "Your review will be permanently attached to the submission package.",
+        "The package will be forwarded to the selected journal.",
+        "Your reviewer nickname will be associated with the published review."
+      ]
+    });
+  } catch (e) {
+    console.error("[reviewer/final-review/context] error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+
   return router;
 }
