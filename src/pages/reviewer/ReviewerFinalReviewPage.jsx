@@ -13,6 +13,8 @@ export default function ReviewerFinalReviewPage() {
   const [context, setContext] = useState(null);
   const [decision, setDecision] = useState("");
   const [reviewText, setReviewText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [submitResult, setSubmitResult] = useState(null);
 
   const [trace, setTrace] = useState({
     apiBaseAtRuntime: API_BASE || "(empty)",
@@ -60,6 +62,57 @@ export default function ReviewerFinalReviewPage() {
 
   const c = context?.contract;
   const events = context?.events || [];
+
+const submitFinalReview = async () => {
+  setErr("");
+  setSubmitResult(null);
+
+  if (!decision) {
+    setErr("Select acceptable or unacceptable.");
+    return;
+  }
+
+  if (!reviewText.trim()) {
+    setErr("Enter the final review text.");
+    return;
+  }
+
+  try {
+    setSaving(true);
+
+    const wallet = (sessionStorage.getItem("wallet") || "").trim();
+
+    const resp = await fetch(
+      `${API_BASE}/api/reviewer/reviews/${contractId}/final-review`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          wallet,
+          decision,
+          review_text: reviewText.trim(),
+        }),
+      }
+    );
+
+    const json = await resp.json().catch(() => ({}));
+
+    if (!resp.ok || !json?.ok) {
+      setErr(json?.detail || json?.error || `Final review failed. Status ${resp.status}`);
+      return;
+    }
+
+    setSubmitResult(json);
+  } catch (e) {
+    console.error("submitFinalReview error:", e);
+    setErr("Server error submitting final review.");
+  } finally {
+    setSaving(false);
+  }
+};
+
 
   return (
     <main className="min-h-screen bg-gray-50 text-gray-900 px-4 py-10">
@@ -174,11 +227,21 @@ export default function ReviewerFinalReviewPage() {
               </div>
 
               <button
-                disabled
-                className="px-4 py-2 rounded bg-gray-400 text-white text-sm opacity-60"
+                onClick={submitFinalReview}
+                disabled={!decision || !reviewText.trim() || saving}
+                className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
               >
-                Submit Final Review — Backend Not Wired Yet
+                {saving ? "Submitting Final Review..." : "Submit Final Review"}
               </button>
+              {submitResult && (
+                <div className="mt-4 rounded border border-green-400 bg-green-100 p-3 text-sm">
+                  <p><strong>Final review submitted.</strong></p>
+                  <pre className="mt-2 text-xs overflow-auto whitespace-pre-wrap">
+                    {JSON.stringify(submitResult, null, 2)}
+                  </pre>
+                </div>
+              )}
+
             </div>
           </>
         )}

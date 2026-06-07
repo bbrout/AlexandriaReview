@@ -1,4 +1,9 @@
 import express from "express";
+import fs from "node:fs";
+import path from "node:path";
+import PDFDocument from "pdfkit";
+import { PDFDocument as PdfLibDocument } from "pdf-lib";
+import { execFileSync } from "node:child_process";
 
 export default function reviewerReviewRoutes(db, deps = {}) {
   const { sendMail, BASE_URL } = deps;
@@ -8,6 +13,98 @@ export default function reviewerReviewRoutes(db, deps = {}) {
     new Promise((resolve, reject) =>
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
+
+function normalizeParagraphs(text) {
+  return String(text || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\n\s*\n+/g, "<<<PARA>>>")
+    .replace(/\n/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/<<<PARA>>>/g, "\n\n")
+    .trim();
+}
+
+function stripKnownHeading(text, heading) {
+  const lines = cleanPdfText(text).split("\n");
+  if (lines[0]?.trim().toLowerCase() === heading.toLowerCase()) {
+    return lines.slice(1).join("\n").trim();
+  }
+  return lines.join("\n").trim();
+}
+
+function pdfToText(pdfPath) {
+  return execFileSync("pdftotext", [pdfPath, "-"], {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024 * 5,
+  });
+}
+
+function cleanPdfText(s) {
+  return String(s || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\u00d0/g, "")
+    .replace(/[^\S\n]+$/gm, "")
+    .trim();
+}
+
+function stripKnownHeading(text, heading) {
+  const lines = cleanPdfText(text).split("\n");
+  if (lines[0]?.trim().toLowerCase() === heading.toLowerCase()) {
+    return lines.slice(1).join("\n").trim();
+  }
+  return lines.join("\n").trim();
+}
+
+function writeFrontMatterPdf(filePath, { title, names, abstract }) {
+  return new Promise((resolve, reject) => {
+    ensureDir(path.dirname(filePath));
+
+    const doc = new PDFDocument({ margin: 72 });
+    const stream = fs.createWriteStream(filePath);
+
+    stream.on("finish", resolve);
+    stream.on("error", reject);
+
+    doc.pipe(stream);
+
+    doc.font("Helvetica-Bold")
+      .fontSize(26)
+      .text(title, {
+        align: "center",
+        lineGap: 4,
+      });
+
+    doc.moveDown(1.25);
+
+    doc.font("Helvetica")
+      .fontSize(16)
+      .text(names, {
+        align: "center",
+        lineGap: 4,
+      });
+
+    doc.moveDown(0.5);
+
+    doc.font("Helvetica-Bold")
+      .fontSize(12)
+      .text("Abstract", {
+        align: "left",
+      });
+
+    doc.moveDown(0.5);
+
+    doc.font("Helvetica")
+      .fontSize(11)
+      .text(abstract, {
+        align: "left",
+        lineGap: 3,
+      });
+
+    doc.end();
+  });
+}
 
   async function findReviewerByWallet(wallet) {
     const rows = await q(
@@ -42,6 +139,76 @@ export default function reviewerReviewRoutes(db, deps = {}) {
       [reviewerId]
     );
   }
+
+const UPLOAD_ROOT = process.env.UPLOAD_ROOT
+  ? path.resolve(process.env.UPLOAD_ROOT)
+  : "/var/lib/alexandria-review/uploads";
+
+function absUploadPath(relPath) {
+  return path.resolve(UPLOAD_ROOT, relPath);
+}
+
+function ensureDir(p) {
+  fs.mkdirSync(p, { recursive: true });
+}
+
+function writeReviewPdf(filePath, { contractId, reviewerNickname, decision, reviewText }) {
+  return new Promise((resolve, reject) => {
+    ensureDir(path.dirname(filePath));
+
+    const doc = new PDFDocument({ margin: 72 });
+    const stream = fs.createWriteStream(filePath);
+
+    stream.on("finish", resolve);
+    stream.on("error", reject);
+
+    doc.pipe(stream);
+
+    doc.fontSize(18).text("Alexandria Review Referee Report", { align: "center" });
+    doc.moveDown();
+
+    doc.fontSize(11).text(`Contract: #${contractId}`);
+    doc.text(`Reviewer: ${reviewerNickname || "N/A"}`);
+    doc.text(`Decision: ${decision}`);
+    doc.text(`Date: ${new Date().toISOString()}`);
+    doc.moveDown();
+
+    doc.fontSize(12).text(reviewText || "", {
+      align: "left",
+      lineGap: 4,
+    });
+
+    doc.moveDown(2);
+    doc.fontSize(11).text(`Signed: ${reviewerNickname || "Reviewer"}`);
+
+    doc.end();
+  });
+}
+
+async function mergePdfs(inputPaths, outputPath) {
+  ensureDir(path.dirname(outputPath));
+
+  const outPdf = await PdfLibDocument.create();
+
+  for (const inputPath of inputPaths) {
+    if (!fs.existsSync(inputPath)) {
+      throw new Error(`missing_pdf:${inputPath}`);
+    }
+
+    const bytes = fs.readFileSync(inputPath);
+    const srcPdf = await PdfLibDocument.load(bytes);
+    const pages = await outPdf.copyPages(srcPdf, srcPdf.getPageIndices());
+
+    for (const page of pages) {
+      outPdf.addPage(page);
+    }
+  }
+
+  const mergedBytes = await outPdf.save();
+  fs.writeFileSync(outputPath, mergedBytes);
+}
+
+
 
   // GET /api/reviewer/reviews/active?wallet=0x...
   router.get("/reviewer/reviews/active", async (req, res) => {
@@ -309,6 +476,220 @@ router.get("/reviewer/reviews/:contractId/final-review/context", async (req, res
   } catch (e) {
     console.error("[reviewer/final-review/context] error:", e);
     return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
+router.post("/reviewer/reviews/:contractId/final-review", async (req, res) => {
+  try {
+    const contractId = Number(req.params.contractId || 0);
+    const wallet = String(req.body.wallet || "").trim();
+    const decision = String(req.body.decision || "").trim().toLowerCase();
+    const reviewText = String(req.body.review_text || "").trim();
+
+    if (!contractId) {
+      return res.status(400).json({ ok: false, error: "invalid_contract_id" });
+    }
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "missing_wallet" });
+    }
+
+    if (!["acceptable", "unacceptable"].includes(decision)) {
+      return res.status(400).json({ ok: false, error: "invalid_decision" });
+    }
+
+    if (!reviewText) {
+      return res.status(400).json({ ok: false, error: "missing_review_text" });
+    }
+
+    const rows = await q(
+      `SELECT
+         arc.id AS contract_id,
+         arc.author_id,
+         arc.reviewer_id,
+         arc.submission_id,
+         arc.selected_journal_id,
+         arc.contract_status,
+         arc.current_revision,
+         arc.max_revisions,
+         arc.agreed_eth,
+
+         r.nickname AS reviewer_nickname,
+         r.email AS reviewer_email,
+         r.wallet_address AS reviewer_wallet,
+
+         s.title_storage_path,
+         s.names_storage_path,
+         s.abstract_storage_path,
+         s.paper_storage_path,
+         s.paper_original_name,
+
+         j.name AS journal_name,
+         j.slug AS journal_slug,
+         j.ojs_base_url,
+         j.ojs_enabled,
+         j.ojs_section_default_id,
+         j.ojs_section_unacceptable_id
+       FROM author_reviewer_contracts arc
+       JOIN reviewers r
+         ON r.id = arc.reviewer_id
+       JOIN submissions s
+         ON s.id = arc.submission_id
+       LEFT JOIN journals j
+         ON j.id = arc.selected_journal_id
+       WHERE arc.id = ?
+         AND LOWER(r.wallet_address) = LOWER(?)
+         AND arc.contract_status = 'active'
+       LIMIT 1`,
+      [contractId, wallet]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "active_contract_not_found_for_reviewer",
+      });
+    }
+
+    const c = rows[0];
+
+    const latestEvents = await q(
+      `SELECT id, event_type, revision_number
+       FROM author_reviewer_contract_events
+       WHERE contract_id = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+      [contractId]
+    );
+
+    if (
+      latestEvents.length &&
+      latestEvents[0].event_type === "final_review_uploaded"
+    ) {
+      return res.status(409).json({
+        ok: false,
+        error: "final_review_already_uploaded",
+      });
+    }
+
+    const submissionDir = path.dirname(absUploadPath(c.paper_storage_path));
+
+    ensureDir(submissionDir);
+
+    const reviewPdfPath = path.join(submissionDir, "review.pdf");
+    const finalPackagePath = path.join(submissionDir, "final-package.pdf");
+
+    await writeReviewPdf(reviewPdfPath, {
+      contractId,
+      reviewerNickname: c.reviewer_nickname,
+      decision,
+      reviewText,
+    });
+
+    const titlePath = absUploadPath(c.title_storage_path);
+    const namesPath = absUploadPath(c.names_storage_path);
+    const abstractPath = absUploadPath(c.abstract_storage_path);
+    const submissionPath = absUploadPath(c.paper_storage_path);
+
+const frontMatterPath = path.join(submissionDir, "front-matter.pdf");
+
+const titleText = stripKnownHeading(
+  pdfToText(absUploadPath(c.title_storage_path)),
+  "Submission Title"
+);
+
+const namesText = stripKnownHeading(
+  pdfToText(absUploadPath(c.names_storage_path)),
+  "Author Names and Affiliations"
+);
+
+const abstractText = normalizeParagraphs(
+  stripKnownHeading(
+    pdfToText(absUploadPath(c.abstract_storage_path)),
+    "Abstract"
+  )
+);
+
+await writeFrontMatterPdf(frontMatterPath, {
+  title: titleText,
+  names: namesText,
+  abstract: abstractText,
+});
+
+await mergePdfs(
+  [
+    frontMatterPath,
+    submissionPath,
+    reviewPdfPath,
+  ],
+  finalPackagePath
+);
+
+    const reviewStats = fs.statSync(reviewPdfPath);
+    const packageStats = fs.statSync(finalPackagePath);
+
+    await q(
+      `INSERT INTO author_reviewer_contract_events
+         (
+           contract_id,
+           actor_role,
+           event_type,
+           revision_number,
+           message,
+           file_storage_path,
+           file_original_name,
+           file_mime,
+           file_size_bytes
+         )
+       VALUES (?, 'reviewer', 'final_review_uploaded', ?, ?, ?, ?, ?, ?)`,
+      [
+        contractId,
+        c.current_revision || 0,
+        `Final review uploaded. Decision: ${decision}.`,
+        path.relative(UPLOAD_ROOT, reviewPdfPath).replace(/\\/g, "/"),
+        "review.pdf",
+        "application/pdf",
+        reviewStats.size,
+      ]
+    );
+
+    await q(
+      `UPDATE author_reviewer_contracts
+       SET review_outcome = ?,
+           updated_at = NOW()
+       WHERE id = ?`,
+      [decision, contractId]
+    );
+
+    return res.json({
+      ok: true,
+      contract_id: contractId,
+      decision,
+      review_pdf: {
+        path: path.relative(UPLOAD_ROOT, reviewPdfPath).replace(/\\/g, "/"),
+        size_bytes: reviewStats.size,
+      },
+      final_package_pdf: {
+        path: path.relative(UPLOAD_ROOT, finalPackagePath).replace(/\\/g, "/"),
+        size_bytes: packageStats.size,
+      },
+      ojs: {
+        enabled: !!c.ojs_enabled,
+        journal_name: c.journal_name,
+        ojs_base_url: c.ojs_base_url,
+        target_section_id:
+          decision === "acceptable"
+            ? c.ojs_section_default_id
+            : c.ojs_section_unacceptable_id,
+      },
+    });
+  } catch (e) {
+    console.error("[reviewer/final-review POST] error:", e);
+    return res.status(500).json({
+      ok: false,
+      error: "server_error",
+      detail: process.env.DEBUG_API === "1" ? String(e?.message || e) : undefined,
+    });
   }
 });
 

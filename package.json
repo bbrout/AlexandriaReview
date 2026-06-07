@@ -15,6 +15,7 @@
     "ethers": "^6.16.0",
     "mysql2": "^3.15.3",
     "node-fetch": "^3.3.2",
+    "pdf-lib": "^1.17.1",
     "pdf-parse": "^2.4.5",
     "pdfjs-dist": "^5.4.394",
     "pdfkit": "^0.18.0",
