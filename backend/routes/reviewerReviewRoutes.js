@@ -182,6 +182,7 @@ function writeReviewPdf(filePath, { contractId, reviewerNickname, decision, revi
     doc.fontSize(11).text(`Signed: ${reviewerNickname || "Reviewer"}`);
 
     doc.end();
+
   });
 }
 
@@ -693,6 +694,293 @@ await mergePdfs(
   }
 });
 
+router.get("/reviewer/reviews/:contractId/test-ojs", async (req, res) => {
+  try {
+    const contractId = Number(req.params.contractId || 0);
+    const wallet = String(req.query.wallet || "").trim();
+
+    if (!contractId) {
+      return res.status(400).json({ ok: false, error: "invalid_contract_id" });
+    }
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "missing_wallet" });
+    }
+
+    const rows = await q(
+      `SELECT
+         arc.id AS contract_id,
+         arc.selected_journal_id,
+         r.wallet_address AS reviewer_wallet,
+         j.id AS journal_id,
+         j.name AS journal_name,
+         j.ojs_base_url,
+         j.ojs_api_token,
+         j.ojs_auth_method,
+         j.ojs_section_default_id,
+         j.ojs_section_unacceptable_id,
+         j.ojs_enabled
+       FROM author_reviewer_contracts arc
+       JOIN reviewers r
+         ON r.id = arc.reviewer_id
+       JOIN journals j
+         ON j.id = arc.selected_journal_id
+       WHERE arc.id = ?
+         AND LOWER(r.wallet_address) = LOWER(?)
+       LIMIT 1`,
+      [contractId, wallet]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "contract_or_journal_not_found",
+      });
+    }
+
+    const c = rows[0];
+
+    if (!c.ojs_enabled) {
+      return res.status(409).json({
+        ok: false,
+        error: "ojs_not_enabled_for_journal",
+      });
+    }
+
+    if (!c.ojs_base_url || !c.ojs_api_token) {
+      return res.status(409).json({
+        ok: false,
+        error: "missing_ojs_config",
+      });
+    }
+
+    const base = String(c.ojs_base_url).replace(/\/+$/, "");
+    const token = c.ojs_api_token;
+
+    const endpoints = [
+      `${base}/api/v1/contexts`,
+      `${base}/api/v1/submissions`,
+      `${base}/api/v1/sections`,
+    ];
+
+    const results = [];
+
+    for (const url of endpoints) {
+      try {
+        const resp = await fetch(url, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json",
+          },
+        });
+
+        const text = await resp.text();
+
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch (_) {}
+
+        results.push({
+          url,
+          status: resp.status,
+          ok: resp.ok,
+          content_type: resp.headers.get("content-type"),
+          json,
+          text_preview: json ? null : text.slice(0, 500),
+        });
+      } catch (e) {
+        results.push({
+          url,
+          ok: false,
+          error: String(e?.message || e),
+        });
+      }
+    }
+
+    return res.json({
+      ok: true,
+      contract_id: c.contract_id,
+      journal: {
+        id: c.journal_id,
+        name: c.journal_name,
+        ojs_base_url: c.ojs_base_url,
+        auth_method: c.ojs_auth_method,
+        section_default_id: c.ojs_section_default_id,
+        section_unacceptable_id: c.ojs_section_unacceptable_id,
+      },
+      results,
+    });
+  } catch (e) {
+    console.error("[reviewer/test-ojs] error:", e);
+    return res.status(500).json({
+      ok: false,
+      error: "server_error",
+      detail: process.env.DEBUG_API === "1" ? String(e?.message || e) : undefined,
+    });
+  }
+});
+
+router.post("/reviewer/reviews/:contractId/ojs-create-test", async (req, res) => {
+  try {
+    const contractId = Number(req.params.contractId);
+
+    const rows = await q(
+      `SELECT
+         arc.id,
+         j.ojs_base_url,
+         j.ojs_api_token,
+         j.ojs_section_default_id
+       FROM author_reviewer_contracts arc
+       JOIN journals j
+         ON j.id = arc.selected_journal_id
+       WHERE arc.id = ?
+       LIMIT 1`,
+      [contractId]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "contract_not_found",
+      });
+    }
+
+    const c = rows[0];
+
+const resp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions`,
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      sectionId: c.ojs_section_default_id,
+      locale: "en",
+      title: {
+        en: "Alexandria API Test Submission"
+      },
+      abstract: {
+        en: "Temporary API test submission."
+      }
+    }),
+  }
+);
+
+const createText = await resp.text();
+
+let submission = null;
+try {
+  submission = JSON.parse(createText);
+} catch (_) {}
+
+if (!resp.ok || !submission?.id || !submission?.currentPublicationId) {
+  return res.status(resp.status).json({
+    ok: false,
+    createResponse: createText,
+  });
+}
+
+const submissionId = submission.id;
+const publicationId = submission.currentPublicationId;
+
+const patchResp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}`,
+  {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      title: {
+        en: "Alexandria API Test Submission"
+      },
+      abstract: {
+        en: "Temporary API test submission."
+      },
+      sectionId: c.ojs_section_default_id
+    }),
+  }
+);
+
+const patchText = await patchResp.text();
+
+const filesResp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
+  {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      Accept: "application/json",
+    },
+  }
+);
+
+const filesText = await filesResp.text();
+
+const packagePath = path.join(
+  UPLOAD_ROOT,
+  "authors",
+  "14",
+  "submission",
+  "final-package.pdf"
+);
+
+const form = new FormData();
+
+form.append(
+  "file",
+  new Blob([fs.readFileSync(packagePath)], { type: "application/pdf" }),
+  "final-package.pdf"
+);
+
+form.append("name[en]", "Final Article Package");
+form.append("genreId", "1");
+form.append("fileStage", "2");
+
+const uploadResp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      Accept: "application/json",
+    },
+    body: form,
+  }
+);
+
+const uploadText = await uploadResp.text();
+
+
+return res.json({
+  ok: true,
+  submissionId,
+  publicationId,
+  createResponse: submission,
+  patchStatus: patchResp.status,
+  patchResponse: patchText,
+  filesStatus: filesResp.status,
+  filesResponse: filesText,
+  uploadStatus: uploadResp.status,
+  uploadResponse: uploadText,
+});
+
+  } catch (e) {
+    console.error("[ojs-create-test]", e);
+
+    return res.status(500).json({
+      ok: false,
+      error: String(e),
+    });
+  }
+});
 
   return router;
 }
