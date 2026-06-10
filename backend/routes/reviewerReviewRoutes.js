@@ -944,20 +944,32 @@ form.append("name[en]", "Final Article Package");
 form.append("genreId", "1");
 form.append("fileStage", "2");
 
-const uploadResp = await fetch(
-  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
+//const uploadResp = await fetch(
+//  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
+//  {
+//    method: "POST",
+//    headers: {
+//      Authorization: `Bearer ${c.ojs_api_token}`,
+//      Accept: "application/json",
+//    },
+//    body: form,
+//  }
+//);
+
+//const uploadText = await uploadResp.text();
+
+const galleyListResp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}/galleys`,
   {
-    method: "POST",
+    method: "GET",
     headers: {
       Authorization: `Bearer ${c.ojs_api_token}`,
       Accept: "application/json",
     },
-    body: form,
   }
 );
 
-const uploadText = await uploadResp.text();
-
+const galleyListText = await galleyListResp.text();
 
 return res.json({
   ok: true,
@@ -968,8 +980,10 @@ return res.json({
   patchResponse: patchText,
   filesStatus: filesResp.status,
   filesResponse: filesText,
-  uploadStatus: uploadResp.status,
-  uploadResponse: uploadText,
+//  uploadStatus: uploadResp.status,
+//  uploadResponse: uploadText,
+  galleyListStatus: galleyListResp.status,
+  galleyListResponse: galleyListText,
 });
 
   } catch (e) {
