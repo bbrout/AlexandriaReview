@@ -1,9 +1,9 @@
 /*M!999999\- enable the sandbox mode */ 
--- MariaDB dump 10.19  Distrib 10.11.13-MariaDB, for debian-linux-gnu (x86_64)
+-- MariaDB dump 10.19  Distrib 10.11.14-MariaDB, for debian-linux-gnu (x86_64)
 --
 -- Host: s2934.can1.stableserver.net    Database: alexandr_alexandria
 -- ------------------------------------------------------
--- Server version	10.6.25-MariaDB
+-- Server version	10.6.27-MariaDB
 
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
@@ -17,36 +17,14 @@
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
 
 --
--- Table structure for table `abstracts`
+-- Table structure for table `author_bids_archive`
 --
 
-DROP TABLE IF EXISTS `abstracts`;
+DROP TABLE IF EXISTS `author_bids_archive`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!40101 SET character_set_client = utf8mb4 */;
-CREATE TABLE `abstracts` (
-  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-  `submission_id` bigint(20) unsigned NOT NULL,
-  `abstract_storage_path` varchar(255) NOT NULL,
-  `abstract_original_name` varchar(255) NOT NULL,
-  `abstract_mime` varchar(100) NOT NULL,
-  `abstract_size_bytes` bigint(20) unsigned NOT NULL,
-  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
-  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_abstracts_submission` (`submission_id`),
-  CONSTRAINT `fk_abstracts_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Table structure for table `author_bids`
---
-
-DROP TABLE IF EXISTS `author_bids`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!40101 SET character_set_client = utf8mb4 */;
-CREATE TABLE `author_bids` (
-  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+CREATE TABLE `author_bids_archive` (
+  `id` bigint(20) unsigned NOT NULL DEFAULT 0,
   `author_id` int(10) unsigned NOT NULL,
   `submission_id` bigint(20) unsigned NOT NULL,
   `journal_id` int(10) unsigned NOT NULL,
@@ -54,15 +32,91 @@ CREATE TABLE `author_bids` (
   `status` enum('open','cancelled','matched','in_review','withdrawn','published') NOT NULL DEFAULT 'open',
   `escrow_ref` varchar(255) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
-  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_author_bids_submission` (`submission_id`),
-  KEY `idx_author` (`author_id`),
-  KEY `idx_journal` (`journal_id`),
-  CONSTRAINT `fk_author_bids_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
-  CONSTRAINT `fk_author_bids_journal` FOREIGN KEY (`journal_id`) REFERENCES `journals` (`id`) ON UPDATE CASCADE,
-  CONSTRAINT `fk_author_bids_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_bids_backup`
+--
+
+DROP TABLE IF EXISTS `author_bids_backup`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_bids_backup` (
+  `id` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `author_id` int(10) unsigned NOT NULL,
+  `submission_id` bigint(20) unsigned NOT NULL,
+  `journal_id` int(10) unsigned NOT NULL,
+  `bid_eth` decimal(36,18) NOT NULL,
+  `status` enum('open','cancelled','matched','in_review','withdrawn','published') NOT NULL DEFAULT 'open',
+  `escrow_ref` varchar(255) DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_escrow_transactions`
+--
+
+DROP TABLE IF EXISTS `author_escrow_transactions`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_escrow_transactions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `author_id` int(10) unsigned NOT NULL,
+  `transaction_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `created_by` varchar(64) NOT NULL,
+  `transaction_type` varchar(64) NOT NULL,
+  `source_table` varchar(64) DEFAULT NULL,
+  `source_id` bigint(20) unsigned DEFAULT NULL,
+  `debit_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `credit_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `gross_eth` decimal(36,18) DEFAULT NULL,
+  `gas_eth` decimal(36,18) DEFAULT NULL,
+  `lock_delta_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `running_balance_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `running_locked_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `running_available_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `notes` text DEFAULT NULL,
+  `tx_hash` varchar(100) DEFAULT NULL,
+  `wallet_address` varchar(128) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_tx_hash` (`tx_hash`),
+  KEY `idx_aet_author` (`author_id`),
+  KEY `idx_aet_time` (`transaction_at`),
+  KEY `idx_aet_type` (`transaction_type`),
+  KEY `idx_aet_author_time` (`author_id`,`transaction_at`),
+  CONSTRAINT `fk_aet_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB AUTO_INCREMENT=22 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_journal_selections`
+--
+
+DROP TABLE IF EXISTS `author_journal_selections`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_journal_selections` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `author_id` int(10) unsigned NOT NULL,
+  `submission_id` bigint(20) unsigned NOT NULL,
+  `journal_id1` int(10) unsigned DEFAULT NULL,
+  `journal_id2` int(10) unsigned DEFAULT NULL,
+  `journal_id3` int(10) unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_author_submission_selection` (`author_id`,`submission_id`),
+  KEY `idx_author_selection_author` (`author_id`),
+  KEY `idx_author_selection_submission` (`submission_id`),
+  KEY `idx_author_selection_journal1` (`journal_id1`),
+  KEY `idx_author_selection_journal2` (`journal_id2`),
+  KEY `idx_author_selection_journal3` (`journal_id3`)
+) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -81,15 +135,156 @@ CREATE TABLE `author_reviewer_bids` (
   `class_code` varchar(16) NOT NULL,
   `division_code` varchar(16) NOT NULL,
   `section_code` varchar(32) DEFAULT NULL,
+  `journal_id1` int(10) unsigned DEFAULT NULL,
+  `journal_id2` int(10) unsigned DEFAULT NULL,
+  `journal_id3` int(10) unsigned DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_author_reviewer_bid_submission` (`submission_id`),
   KEY `idx_author_reviewer_bid_author` (`author_id`),
   KEY `idx_author_reviewer_bid_category` (`class_code`,`division_code`,`section_code`),
+  KEY `idx_author_bid_journal1` (`journal_id1`),
+  KEY `idx_author_bid_journal2` (`journal_id2`),
+  KEY `idx_author_bid_journal3` (`journal_id3`),
   CONSTRAINT `fk_author_reviewer_bid_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_author_reviewer_bid_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=23 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_reviewer_blacklist`
+--
+
+DROP TABLE IF EXISTS `author_reviewer_blacklist`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_reviewer_blacklist` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `author_id` int(10) unsigned NOT NULL,
+  `reviewer_id` bigint(20) unsigned NOT NULL,
+  `submission_id` bigint(20) unsigned NOT NULL,
+  `selected_journal_id` bigint(20) unsigned DEFAULT NULL,
+  `agreed_eth` decimal(18,8) DEFAULT NULL,
+  `status` enum('pending','A_accepted','R_accepted','active','blacklisted') NOT NULL DEFAULT 'pending',
+  `status_reason` varchar(255) DEFAULT NULL,
+  `is_permanent` tinyint(1) NOT NULL DEFAULT 0,
+  `proposal_expires_at` datetime DEFAULT NULL,
+  `created_by` enum('author','reviewer','system') DEFAULT NULL,
+  `author_accept_token` varchar(64) DEFAULT NULL,
+  `author_reject_token` varchar(64) DEFAULT NULL,
+  `reviewer_accept_token` varchar(64) DEFAULT NULL,
+  `reviewer_reject_token` varchar(64) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `last_status_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_author_reviewer_submission_pair` (`submission_id`,`reviewer_id`),
+  UNIQUE KEY `uniq_author_reviewer_submission` (`author_id`,`reviewer_id`,`submission_id`),
+  KEY `idx_arb_author` (`author_id`),
+  KEY `idx_arb_reviewer` (`reviewer_id`),
+  KEY `idx_arb_submission` (`submission_id`),
+  KEY `idx_arb_status` (`status`),
+  KEY `idx_arb_permanent` (`is_permanent`),
+  KEY `idx_author_status` (`author_id`,`status`),
+  KEY `idx_reviewer_status` (`reviewer_id`,`status`),
+  KEY `idx_pair_status` (`author_id`,`reviewer_id`,`status`),
+  KEY `idx_arbl_selected_journal` (`selected_journal_id`),
+  CONSTRAINT `fk_arb_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_arb_reviewer` FOREIGN KEY (`reviewer_id`) REFERENCES `reviewers` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_arb_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB AUTO_INCREMENT=22 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_reviewer_contract_events`
+--
+
+DROP TABLE IF EXISTS `author_reviewer_contract_events`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_reviewer_contract_events` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `contract_id` bigint(20) unsigned NOT NULL,
+  `actor_role` enum('author','reviewer','system') NOT NULL,
+  `event_type` enum('revision_requested','revision_uploaded','final_review_uploaded','forwarded_to_journal','cancelled','defaulted','fulfilled') NOT NULL,
+  `revision_number` int(11) NOT NULL DEFAULT 0,
+  `message` text DEFAULT NULL,
+  `file_storage_path` varchar(255) DEFAULT NULL,
+  `file_original_name` varchar(255) DEFAULT NULL,
+  `file_mime` varchar(100) DEFAULT NULL,
+  `file_size_bytes` bigint(20) unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_arce_contract` (`contract_id`),
+  KEY `idx_arce_event_type` (`event_type`)
+) ENGINE=InnoDB AUTO_INCREMENT=13 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_reviewer_contracts`
+--
+
+DROP TABLE IF EXISTS `author_reviewer_contracts`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_reviewer_contracts` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `author_id` int(10) unsigned NOT NULL,
+  `reviewer_id` bigint(20) unsigned NOT NULL,
+  `submission_id` bigint(20) unsigned NOT NULL,
+  `selected_journal_id` bigint(20) unsigned DEFAULT NULL,
+  `agreed_eth` decimal(18,8) NOT NULL,
+  `turnaround_days` int(11) DEFAULT NULL,
+  `max_revisions` int(11) DEFAULT NULL,
+  `contract_status` enum('active','fulfilled','defaulted','cancelled') NOT NULL DEFAULT 'active',
+  `review_outcome` enum('acceptable','unacceptable') DEFAULT NULL,
+  `created_from_blacklist_id` bigint(20) unsigned NOT NULL,
+  `escrow_locked` tinyint(1) NOT NULL DEFAULT 0,
+  `escrow_locked_at` datetime DEFAULT NULL,
+  `activated_at` datetime DEFAULT NULL,
+  `review_due_at` datetime DEFAULT NULL,
+  `current_revision` int(11) NOT NULL DEFAULT 0,
+  `reviewer_submission_token` varchar(64) DEFAULT NULL,
+  `fulfilled_at` datetime DEFAULT NULL,
+  `defaulted_at` datetime DEFAULT NULL,
+  `cancelled_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  `reviewer_abstract_token` varchar(64) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_author_reviewer_contract_from_blacklist` (`created_from_blacklist_id`),
+  KEY `idx_arc_author` (`author_id`),
+  KEY `idx_arc_reviewer` (`reviewer_id`),
+  KEY `idx_arc_submission` (`submission_id`),
+  KEY `idx_arc_status` (`contract_status`),
+  KEY `idx_arc_selected_journal` (`selected_journal_id`),
+  CONSTRAINT `fk_arc_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`),
+  CONSTRAINT `fk_arc_blacklist` FOREIGN KEY (`created_from_blacklist_id`) REFERENCES `author_reviewer_blacklist` (`id`),
+  CONSTRAINT `fk_arc_reviewer` FOREIGN KEY (`reviewer_id`) REFERENCES `reviewers` (`id`),
+  CONSTRAINT `fk_arc_submission` FOREIGN KEY (`submission_id`) REFERENCES `submissions` (`id`)
+) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `author_terms`
+--
+
+DROP TABLE IF EXISTS `author_terms`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE `author_terms` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `author_id` int(10) unsigned NOT NULL,
+  `default_opening_bid_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `max_deposit_gas_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `max_withdrawal_gas_eth` decimal(36,18) NOT NULL DEFAULT 0.000000000000000000,
+  `active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_author_terms_author` (`author_id`),
+  KEY `idx_author_terms_active` (`active`)
+) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -102,12 +297,17 @@ DROP TABLE IF EXISTS `authors`;
 CREATE TABLE `authors` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `orcid_id` varchar(50) NOT NULL,
+  `author_email` varchar(255) DEFAULT NULL,
+  `email_verify_token` varchar(64) DEFAULT NULL,
+  `email_verified` tinyint(1) NOT NULL DEFAULT 0,
+  `email_verified_at` datetime DEFAULT NULL,
   `wallet` varchar(100) NOT NULL,
   `date_registered` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `wallet` (`wallet`),
-  UNIQUE KEY `uniq_orcid` (`orcid_id`)
-) ENGINE=InnoDB AUTO_INCREMENT=15 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  UNIQUE KEY `uniq_orcid` (`orcid_id`),
+  UNIQUE KEY `uq_authors_author_email` (`author_email`)
+) ENGINE=InnoDB AUTO_INCREMENT=42 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -409,7 +609,7 @@ CREATE TABLE `reviewer_author_asks` (
   KEY `idx_reviewer_author_ask_section3` (`section_code3`),
   KEY `idx_reviewer_author_ask_section4` (`section_code4`),
   KEY `idx_reviewer_author_ask_section5` (`section_code5`)
-) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=28 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -554,7 +754,7 @@ CREATE TABLE `reviewer_terms` (
   CONSTRAINT `fk_terms_section_code3` FOREIGN KEY (`section_code3`) REFERENCES `dewey_section` (`code`) ON UPDATE CASCADE,
   CONSTRAINT `fk_terms_section_code4` FOREIGN KEY (`section_code4`) REFERENCES `dewey_section` (`code`) ON UPDATE CASCADE,
   CONSTRAINT `fk_terms_section_code5` FOREIGN KEY (`section_code5`) REFERENCES `dewey_section` (`code`) ON UPDATE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -568,6 +768,9 @@ CREATE TABLE `reviewers` (
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   `nickname` varchar(64) NOT NULL,
   `email` varchar(255) DEFAULT NULL,
+  `email_verify_token` varchar(64) DEFAULT NULL,
+  `email_verified` tinyint(1) NOT NULL DEFAULT 0,
+  `email_verified_at` datetime DEFAULT NULL,
   `wallet_address` char(42) NOT NULL,
   `orcid_id` char(19) NOT NULL,
   `registered_at` datetime NOT NULL DEFAULT current_timestamp(),
@@ -575,8 +778,9 @@ CREATE TABLE `reviewers` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_reviewers_nickname` (`nickname`),
   UNIQUE KEY `uq_reviewers_wallet` (`wallet_address`),
-  UNIQUE KEY `uq_reviewers_orcid` (`orcid_id`)
-) ENGINE=InnoDB AUTO_INCREMENT=17 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+  UNIQUE KEY `uq_reviewers_orcid` (`orcid_id`),
+  UNIQUE KEY `uq_reviewers_email` (`email`)
+) ENGINE=InnoDB AUTO_INCREMENT=24 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -596,10 +800,18 @@ CREATE TABLE `submissions` (
   `paper_original_name` varchar(255) NOT NULL,
   `paper_mime` varchar(100) NOT NULL,
   `paper_size_bytes` bigint(20) unsigned NOT NULL,
-  `zip_storage_path` varchar(255) DEFAULT NULL,
-  `zip_original_name` varchar(255) DEFAULT NULL,
-  `zip_mime` varchar(100) DEFAULT NULL,
-  `zip_size_bytes` bigint(20) unsigned DEFAULT NULL,
+  `title_storage_path` varchar(255) DEFAULT NULL,
+  `title_original_name` varchar(255) DEFAULT NULL,
+  `title_mime` varchar(100) DEFAULT NULL,
+  `title_size_bytes` bigint(20) unsigned DEFAULT NULL,
+  `abstract_storage_path` varchar(255) DEFAULT NULL,
+  `abstract_original_name` varchar(255) DEFAULT NULL,
+  `abstract_mime` varchar(100) DEFAULT NULL,
+  `abstract_size_bytes` bigint(20) unsigned DEFAULT NULL,
+  `names_storage_path` varchar(255) DEFAULT NULL,
+  `names_original_name` varchar(255) DEFAULT NULL,
+  `names_mime` varchar(100) DEFAULT NULL,
+  `names_size_bytes` bigint(20) unsigned DEFAULT NULL,
   `status` enum('uploaded','submitted','under_review','reviewed') NOT NULL DEFAULT 'uploaded',
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
@@ -607,7 +819,7 @@ CREATE TABLE `submissions` (
   UNIQUE KEY `uq_submissions_author` (`author_id`),
   KEY `idx_submissions_category` (`class_code`,`division_code`,`section_code`),
   CONSTRAINT `fk_submissions_author` FOREIGN KEY (`author_id`) REFERENCES `authors` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -627,4 +839,4 @@ CREATE TABLE `submissions` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-03-20  3:51:03
+-- Dump completed on 2026-06-10 17:45:58

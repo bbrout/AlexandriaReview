@@ -482,7 +482,7 @@ router.get("/reviewer/reviews/:contractId/final-review/context", async (req, res
 
 router.post("/reviewer/reviews/:contractId/final-review", async (req, res) => {
   try {
-    const contractId = Number(req.params.contractId || 0);
+
     const wallet = String(req.body.wallet || "").trim();
     const decision = String(req.body.decision || "").trim().toLowerCase();
     const reviewText = String(req.body.review_text || "").trim();
@@ -824,7 +824,12 @@ router.get("/reviewer/reviews/:contractId/test-ojs", async (req, res) => {
 
 router.post("/reviewer/reviews/:contractId/ojs-create-test", async (req, res) => {
   try {
+
     const contractId = Number(req.params.contractId);
+    const traceId = `ojs-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const steps = [];
+
+    console.log(`[${traceId}] starting OJS publish test`, { contractId });
 
     const rows = await q(
       `SELECT
@@ -873,6 +878,20 @@ const resp = await fetch(
 
 const createText = await resp.text();
 
+console.log(`[${traceId}] OJS RESPONSE`, {
+  step: "createSubmission",
+  status: resp.status,
+  ok: resp.ok,
+  contentType: resp.headers.get("content-type"),
+  preview: createText.slice(0, 1000),
+});
+
+steps.push({
+  step: "createSubmission",
+  status: resp.status,
+  ok: resp.ok,
+});
+
 let submission = null;
 try {
   submission = JSON.parse(createText);
@@ -911,6 +930,21 @@ const patchResp = await fetch(
 
 const patchText = await patchResp.text();
 
+console.log(`[${traceId}] OJS RESPONSE`, {
+  step: "putMetadata",
+  status: patchResp.status,
+  ok: patchResp.ok,
+  contentType: patchResp.headers.get("content-type"),
+  preview: patchText.slice(0, 1000),
+});
+
+steps.push({
+  step: "putMetadata",
+  status: patchResp.status,
+  ok: patchResp.ok,
+});
+
+
 const filesResp = await fetch(
   `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
   {
@@ -924,6 +958,20 @@ const filesResp = await fetch(
 
 const filesText = await filesResp.text();
 
+console.log(`[${traceId}] OJS RESPONSE`, {
+  step: "listFiles",
+  status: filesResp.status,
+  ok: filesResp.ok,
+  contentType: filesResp.headers.get("content-type"),
+  preview: filesText.slice(0, 1000),
+});
+
+steps.push({
+  step: "listFiles",
+  status: filesResp.status,
+  ok: filesResp.ok,
+});
+
 const packagePath = path.join(
   UPLOAD_ROOT,
   "authors",
@@ -932,31 +980,113 @@ const packagePath = path.join(
   "final-package.pdf"
 );
 
-const form = new FormData();
+const fileBytes = fs.readFileSync(packagePath);
 
+const form = new FormData();
 form.append(
   "file",
-  new Blob([fs.readFileSync(packagePath)], { type: "application/pdf" }),
+  new Blob([fileBytes], { type: "application/pdf" }),
   "final-package.pdf"
 );
-
 form.append("name[en]", "Final Article Package");
 form.append("genreId", "1");
 form.append("fileStage", "2");
 
-//const uploadResp = await fetch(
-//  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
-//  {
-//    method: "POST",
-//    headers: {
-//      Authorization: `Bearer ${c.ojs_api_token}`,
-//      Accept: "application/json",
-//    },
-//    body: form,
-//  }
-//);
+const uploadResp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      Accept: "application/json",
+    },
+    body: form,
+  }
+);
 
-//const uploadText = await uploadResp.text();
+const uploadText = await uploadResp.text();
+
+console.log(`[${traceId}] OJS RESPONSE`, {
+  step: "uploadSubmissionFile",
+  status: uploadResp.status,
+  ok: uploadResp.ok,
+  contentType: uploadResp.headers.get("content-type"),
+  preview: uploadText.slice(0, 1000),
+});
+
+steps.push({
+  step: "uploadSubmissionFile",
+  status: uploadResp.status,
+  ok: uploadResp.ok,
+});
+
+let uploadJson = null;
+try {
+  uploadJson = JSON.parse(uploadText);
+} catch {}
+
+const articleSubmissionFileId = uploadJson?.id ?? null;
+
+console.log(`[${traceId}] IDS`, {
+  submissionId,
+  publicationId,
+  articleSubmissionFileId,
+});
+
+// 1. Create galley row
+const galleyInsert = await q(
+     `INSERT INTO alexandr_journal.publication_galleys
+     (locale, publication_id, label, submission_file_id, seq, remote_url, is_approved, url_path, doi_id)
+   VALUES
+     ('en', ?, 'PDF', ?, 0, NULL, 0, NULL, NULL)`,
+  [publicationId, articleSubmissionFileId]
+);
+
+const galleyId = galleyInsert.insertId;
+
+// 2. Link uploaded file as public galley file
+await q(
+  `UPDATE alexandr_journal.submission_files
+   SET file_stage = 10,
+       assoc_type = 521,
+       assoc_id = ?
+   WHERE submission_file_id = ?`,
+  [galleyId, articleSubmissionFileId]
+);
+
+// 3. Publish publication into issue 1
+await q(
+  `UPDATE alexandr_journal.publications
+   SET issue_id = 1,
+       date_published = CURDATE(),
+       status = 3
+   WHERE publication_id = ?`,
+  [publicationId]
+);
+
+// 4. Mark submission as published / production-stage
+await q(
+  `UPDATE alexandr_journal.submissions
+   SET stage_id = 5,
+       status = 3,
+       submission_progress = '',
+       date_last_activity = NOW()
+   WHERE submission_id = ?`,
+  [submissionId]
+);
+
+const verifyResp = await fetch(
+  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}`,
+  {
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      Accept: "application/json",
+    },
+  }
+);
+
+const verifyText = await verifyResp.text();
+
 
 const galleyListResp = await fetch(
   `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}/galleys`,
@@ -971,19 +1101,30 @@ const galleyListResp = await fetch(
 
 const galleyListText = await galleyListResp.text();
 
+console.log(`[${traceId}] OJS RESPONSE`, {
+  step: "listGalleys",
+  status: galleyListResp.status,
+  ok: galleyListResp.ok,
+  contentType: galleyListResp.headers.get("content-type"),
+  preview: galleyListText.slice(0, 1000),
+});
+
+steps.push({
+  step: "listGalleys",
+  status: galleyListResp.status,
+  ok: galleyListResp.ok,
+});
+
 return res.json({
   ok: true,
+  traceId,
   submissionId,
   publicationId,
-  createResponse: submission,
-  patchStatus: patchResp.status,
-  patchResponse: patchText,
-  filesStatus: filesResp.status,
-  filesResponse: filesText,
-//  uploadStatus: uploadResp.status,
-//  uploadResponse: uploadText,
-  galleyListStatus: galleyListResp.status,
-  galleyListResponse: galleyListText,
+  articleSubmissionFileId,
+  galleyId,
+  verifyStatus: verifyResp.status,
+  verifyResponse: verifyText,
+  steps,
 });
 
   } catch (e) {
