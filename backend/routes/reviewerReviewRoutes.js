@@ -224,17 +224,13 @@ async function mergePdfs(inputPaths, outputPath) {
 }
 
 async function getOrCreateLatestOjsIssue(c) {
-  // First try OJS API if available
-  const issuesResp = await fetch(
-    `${c.ojs_base_url}/api/v1/issues`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${c.ojs_api_token}`,
-        Accept: "application/json",
-      },
-    }
-  );
+  const issuesResp = await fetch(`${c.ojs_base_url}/api/v1/issues`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${c.ojs_api_token}`,
+      Accept: "application/json",
+    },
+  });
 
   const issuesText = await issuesResp.text();
 
@@ -257,8 +253,8 @@ async function getOrCreateLatestOjsIssue(c) {
     });
 
     const latest = sorted[0];
-
     const id = Number(latest.id ?? latest.issueId);
+
     if (id) {
       return {
         issueId: id,
@@ -269,13 +265,12 @@ async function getOrCreateLatestOjsIssue(c) {
     }
   }
 
-  // Fallback: use OJS DB directly through backend q(...)
   const issueRows = await q(
     `
     SELECT issue_id
     FROM alexandr_journal.issues
     ORDER BY
-      date_published DESC,
+      COALESCE(date_published, '1000-01-01') DESC,
       year DESC,
       volume DESC,
       number DESC,
@@ -293,8 +288,9 @@ async function getOrCreateLatestOjsIssue(c) {
     };
   }
 
-  // No issue exists. Create Volume 1 Issue 1.
-  const insertIssue = await q(
+  const year = new Date().getFullYear();
+
+  const issueInsert = await q(
     `
     INSERT INTO alexandr_journal.issues
     (
@@ -323,10 +319,10 @@ async function getOrCreateLatestOjsIssue(c) {
       1,
       1,
       1,
-      YEAR(CURDATE()),
+      ?,
       1,
       1,
-      CURDATE(),
+      NOW(),
       NULL,
       NOW(),
       0,
@@ -340,15 +336,16 @@ async function getOrCreateLatestOjsIssue(c) {
       NULL,
       NULL
     )
-    `
+    `,
+    [year]
   );
 
-  const issueId = insertIssue.insertId;
+  const issueId = issueInsert.insertId;
 
   await q(
     `
     INSERT INTO alexandr_journal.issue_settings
-    (issue_id, locale, setting_name, setting_value)
+      (issue_id, locale, setting_name, setting_value)
     VALUES
       (?, 'en', 'title', ?),
       (?, 'en', 'description', '')
@@ -366,52 +363,15 @@ async function getOrCreateLatestOjsIssue(c) {
     source: "ojs_db_created",
     issue: {
       issue_id: issueId,
+      id: issueId,
+      published: true,
+      volume: 1,
+      number: "1",
+      year,
+      title: { en: "Volume 1 Issue 1" },
     },
   };
 }
-
-async function publishSubmission({ submissionId, publicationId, submissionFileId, issueId = 1 }) {
-  const galleyInsert = await q(
-    `INSERT INTO alexandr_journal.publication_galleys
-       (locale, publication_id, label, submission_file_id, seq, remote_url, is_approved, url_path, doi_id)
-     VALUES
-       ('en', ?, 'PDF', ?, 0, NULL, 0, NULL, NULL)`,
-    [publicationId, submissionFileId]
-  );
-
-  const galleyId = galleyInsert.insertId;
-
-  await q(
-    `UPDATE alexandr_journal.submission_files
-     SET file_stage = 10,
-         assoc_type = 521,
-         assoc_id = ?
-     WHERE submission_file_id = ?`,
-    [galleyId, submissionFileId]
-  );
-
-  await q(
-    `UPDATE alexandr_journal.publications
-     SET issue_id = ?,
-         date_published = CURDATE(),
-         status = 3
-     WHERE publication_id = ?`,
-    [issueId, publicationId]
-  );
-
-  await q(
-    `UPDATE alexandr_journal.submissions
-     SET stage_id = 5,
-         status = 3,
-         submission_progress = '',
-         date_last_activity = NOW()
-     WHERE submission_id = ?`,
-    [submissionId]
-  );
-
-  return { galleyId };
-}
-
 
   // GET /api/reviewer/reviews/active?wallet=0x...
   router.get("/reviewer/reviews/active", async (req, res) => {
@@ -896,134 +856,7 @@ await mergePdfs(
   }
 });
 
-router.get("/reviewer/reviews//test-ojs", async (req, res) => {
-try {
-const contractId = Number(req.params.contractId || 0);
-const wallet = String(req.query.wallet || "").trim();
-if (!contractId) {
-  return res.status(400).json({ ok: false, error: "invalid_contract_id" });
-}
-
-if (!wallet) {
-  return res.status(400).json({ ok: false, error: "missing_wallet" });
-}
-
-const rows = await q(
-  `SELECT
-     arc.id AS contract_id,
-     arc.selected_journal_id,
-     r.wallet_address AS reviewer_wallet,
-     j.id AS journal_id,
-     j.name AS journal_name,
-     j.ojs_base_url,
-     j.ojs_api_token,
-     j.ojs_auth_method,
-     j.ojs_section_default_id,
-     j.ojs_section_unacceptable_id,
-     j.ojs_enabled
-   FROM author_reviewer_contracts arc
-   JOIN reviewers r
-     ON r.id = arc.reviewer_id
-   JOIN journals j
-     ON j.id = arc.selected_journal_id
-   WHERE arc.id = ?
-     AND LOWER(r.wallet_address) = LOWER(?)
-   LIMIT 1`,
-  [contractId, wallet]
-);
-
-if (!rows.length) {
-  return res.status(404).json({
-    ok: false,
-    error: "contract_or_journal_not_found",
-  });
-}
-
-const c = rows[0];
-
-if (!c.ojs_enabled) {
-  return res.status(409).json({
-    ok: false,
-    error: "ojs_not_enabled_for_journal",
-  });
-}
-
-if (!c.ojs_base_url || !c.ojs_api_token) {
-  return res.status(409).json({
-    ok: false,
-    error: "missing_ojs_config",
-  });
-}
-
-const base = String(c.ojs_base_url).replace(/\/+$/, "");
-const token = c.ojs_api_token;
-
-const endpoints = [
-  `${base}/api/v1/contexts`,
-  `${base}/api/v1/submissions`,
-  `${base}/api/v1/sections`,
-];
-
-const results = [];
-
-for (const url of endpoints) {
-  try {
-    const resp = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-    });
-
-    const text = await resp.text();
-
-    let json = null;
-    try {
-      json = JSON.parse(text);
-    } catch (_) {}
-
-    results.push({
-      url,
-      status: resp.status,
-      ok: resp.ok,
-      content_type: resp.headers.get("content-type"),
-      json,
-      text_preview: json ? null : text.slice(0, 500),
-    });
-  } catch (e) {
-    results.push({
-      url,
-      ok: false,
-      error: String(e?.message || e),
-    });
-  }
-}
-
-return res.json({
-  ok: true,
-  contract_id: c.contract_id,
-  journal: {
-    id: c.journal_id,
-    name: c.journal_name,
-    ojs_base_url: c.ojs_base_url,
-    auth_method: c.ojs_auth_method,
-    section_default_id: c.ojs_section_default_id,
-    section_unacceptable_id: c.ojs_section_unacceptable_id,
-  },
-  results,
-});
-} catch (e) {
-console.error("[reviewer/test-ojs] error:", e);
-return res.status(500).json({
-ok: false,
-error: "server_error",
-detail: process.env.DEBUG_API === "1" ? String(e?.message || e) : undefined,
-});
-}
-});
-
-router.post("/reviewer/reviews/:contractId/ojs-publish-final", async (req, res) => {
+router.post("/reviewer/reviews/:contractId/ojs-publish", async (req, res) => {
   try {
 
     const contractId = Number(req.params.contractId);
@@ -1038,6 +871,15 @@ router.post("/reviewer/reviews/:contractId/ojs-publish-final", async (req, res) 
    arc.author_id,
    arc.submission_id,
    arc.selected_journal_id,
+   a.author_email,
+
+   r.email AS reviewer_email,
+   r.nickname AS reviewer_nickname,
+
+   j.contact_email AS journal_contact_email,
+   j.publication_frequency_days,
+   j.ojs_publish_mode,
+
    j.ojs_base_url,
    j.ojs_api_token,
    j.ojs_section_default_id,
@@ -1053,6 +895,10 @@ router.post("/reviewer/reviews/:contractId/ojs-publish-final", async (req, res) 
    dd.name AS division_name,
    ds.name AS section_name
 FROM author_reviewer_contracts arc
+JOIN authors a
+  ON a.id = arc.author_id
+JOIN reviewers r
+  ON r.id = arc.reviewer_id
 JOIN journals j
   ON j.id = arc.selected_journal_id
 JOIN submissions s
@@ -1077,318 +923,14 @@ LIMIT 1`,
 
 const c = rows[0];
 
-const deweyKeywords = [
-  ...new Set(
-    [
-      c.class_name,
-      c.division_name,
-      c.section_name
-    ]
-      .filter(
-        v =>
-          v !== null &&
-          v !== undefined &&
-          String(v).trim() !== ""
-      )
-      .map(v => String(v).trim())
-  )
-];
 
-console.log(`[${traceId}] DEWEY KEYWORDS`, {
-  class_code: c.class_code,
-  division_code: c.division_code,
-  section_code: c.section_code,
-  class_name: c.class_name,
-  division_name: c.division_name,
-  section_name: c.section_name,
-  deweyKeywords,
+console.log({
+  author: c.author_email,
+  reviewer: c.reviewer_email,
+  journal: c.journal_contact_email,
+  frequency: c.publication_frequency_days,
+  mode: c.ojs_publish_mode
 });
-
-const articleTitle = normalizeTitle(
-  stripKnownHeading(
-    pdfToText(absUploadPath(c.title_storage_path)),
-    "Submission Title"
-  )
-);
-
-const articleAbstract = normalizeParagraphs(
-  stripKnownHeading(
-    pdfToText(absUploadPath(c.abstract_storage_path)),
-    "Abstract"
-  )
-);
-
-if (!c.title_storage_path || !c.abstract_storage_path) {
-  return res.status(400).json({
-    ok: false,
-    error: "missing_title_or_abstract_paths",
-    title_storage_path: c.title_storage_path,
-    abstract_storage_path: c.abstract_storage_path,
-  });
-}
-
-console.log(`[${traceId}] ARTICLE METADATA`, {
-  articleTitle,
-  articleTitleLength: articleTitle.length,
-  articleAbstractLength: articleAbstract.length,
-});
-
-const resp = await fetch(
-  `${c.ojs_base_url}/api/v1/submissions`,
-  {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${c.ojs_api_token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      sectionId: c.ojs_section_default_id,
-      locale: "en",
-      title: { en: articleTitle },
-      abstract: { en: articleAbstract },
-    }),
-  }
-);
-
-const createText = await resp.text();
-
-console.log(`[${traceId}] OJS RESPONSE`, {
-  step: "createSubmission",
-  status: resp.status,
-  ok: resp.ok,
-  contentType: resp.headers.get("content-type"),
-  preview: createText.slice(0, 1000),
-});
-
-steps.push({
-  step: "createSubmission",
-  status: resp.status,
-  ok: resp.ok,
-});
-
-let submission = null;
-try {
-  submission = JSON.parse(createText);
-} catch (_) {}
-
-if (!resp.ok || !submission?.id || !submission?.currentPublicationId) {
-  return res.status(resp.status).json({
-    ok: false,
-    createResponse: createText,
-  });
-}
-
-const submissionId = submission.id;
-const publicationId = submission.currentPublicationId;
-
-
-const patchResp = await fetch(
-  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}`,
-  {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${c.ojs_api_token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-    title: { en: articleTitle },
-    abstract: { en: articleAbstract },
-    keywords: { en: deweyKeywords },
-      sectionId: c.ojs_section_default_id
-    }),
-  }
-);
-
-const patchText = await patchResp.text();
-
-console.log(`[${traceId}] OJS RESPONSE`, {
-  step: "putMetadata",
-  status: patchResp.status,
-  ok: patchResp.ok,
-  contentType: patchResp.headers.get("content-type"),
-  preview: patchText.slice(0, 1000),
-});
-
-steps.push({
-  step: "putMetadata",
-  status: patchResp.status,
-  ok: patchResp.ok,
-});
-
-
-const submissionDir = path.dirname(absUploadPath(c.paper_storage_path));
-const packagePath = path.join(submissionDir, "final-package.pdf");
-const uploadFilename = "final-package.pdf";
-
-if (!fs.existsSync(packagePath)) {
-  return res.status(404).json({
-    ok: false,
-    error: "final_package_not_found",
-    packagePath,
-  });
-}
-
-const fileBytes = fs.readFileSync(packagePath);
-
-const form = new FormData();
-form.append(
-  "file",
-  new Blob([fileBytes], { type: "application/pdf" }),
-  uploadFilename
-);
-form.append("name[en]", "Final Article Package");
-form.append("genreId", "1");
-form.append("fileStage", "2");
-
-const uploadResp = await fetch(
-  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/files`,
-  {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${c.ojs_api_token}`,
-      Accept: "application/json",
-    },
-    body: form,
-  }
-);
-
-const uploadText = await uploadResp.text();
-
-console.log(`[${traceId}] OJS RESPONSE`, {
-  step: "uploadSubmissionFile",
-  status: uploadResp.status,
-  ok: uploadResp.ok,
-  contentType: uploadResp.headers.get("content-type"),
-  preview: uploadText.slice(0, 1000),
-});
-
-steps.push({
-  step: "uploadSubmissionFile",
-  status: uploadResp.status,
-  ok: uploadResp.ok,
-});
-
-let uploadJson = null;
-try {
-  uploadJson = JSON.parse(uploadText);
-} catch {}
-
-const articleSubmissionFileId = uploadJson?.id ?? null;
-
-console.log(`[${traceId}] IDS`, {
-  submissionId,
-  publicationId,
-  articleSubmissionFileId,
-});
-
-const { galleyId } = await publishSubmission({
-  submissionId,
-  publicationId,
-  submissionFileId: articleSubmissionFileId,
-  issueId: 1,
-});
-
-steps.push({
-  step: "publishSubmission",
-  status: 200,
-  ok: true,
-});
-
-const verifyResp = await fetch(
-  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}`,
-  {
-    headers: {
-      Authorization: `Bearer ${c.ojs_api_token}`,
-      Accept: "application/json",
-    },
-  }
-);
-
-const verifyText = await verifyResp.text();
-
-steps.push({
-  step: "verifyPublication",
-  status: verifyResp.status,
-  ok: verifyResp.ok,
-});
-
-
-return res.json({
-  ok: verifyResp.ok,
-  traceId,
-  submissionId,
-  publicationId,
-  articleSubmissionFileId,
-  galleyId,
-  verifyStatus: verifyResp.status,
-  verifyResponse: verifyText,
-  steps,
-});
-  } catch (e) {
-    console.error("[ojs-create-test]", e);
-
-    return res.status(500).json({
-      ok: false,
-      error: String(e),
-    });
-  }
-});
-
-router.post("/reviewer/reviews/:contractId/ojs-submit-test", async (req, res) => {
-  try {
-
-    const contractId = Number(req.params.contractId);
-    const traceId = `ojs-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-    const steps = [];
-
-    console.log(`[${traceId}] starting OJS publish test`, { contractId });
-
-    const rows = await q(
-      `SELECT
-   arc.id,
-   arc.author_id,
-   arc.submission_id,
-   arc.selected_journal_id,
-   j.ojs_base_url,
-   j.ojs_api_token,
-   j.ojs_section_default_id,
-   s.title_storage_path,
-   s.abstract_storage_path,
-   s.names_storage_path,
-   s.paper_storage_path,
-   s.paper_original_name,
-   s.class_code,
-   s.division_code,
-   s.section_code,
-   dc.name AS class_name,
-   dd.name AS division_name,
-   ds.name AS section_name
-FROM author_reviewer_contracts arc
-JOIN journals j
-  ON j.id = arc.selected_journal_id
-JOIN submissions s
-  ON s.id = arc.submission_id
-LEFT JOIN dewey_class dc
-  ON dc.code COLLATE utf8mb4_unicode_ci = s.class_code COLLATE utf8mb4_unicode_ci
-LEFT JOIN dewey_division dd
-  ON dd.code COLLATE utf8mb4_unicode_ci = s.division_code COLLATE utf8mb4_unicode_ci
-LEFT JOIN dewey_section ds
-  ON ds.code COLLATE utf8mb4_unicode_ci = s.section_code COLLATE utf8mb4_unicode_ci
-WHERE arc.id = ?
-LIMIT 1`,
-      [contractId]
-    );
-
-    if (!rows.length) {
-      return res.status(404).json({
-        ok: false,
-        error: "contract_not_found",
-      });
-    }
-
-const c = rows[0];
 
 const deweyKeywords = [
   ...new Set(
@@ -2015,45 +1557,171 @@ const publishResp = await fetch(
 
 const publishText = await publishResp.text();
 
+let publishJson = null;
+try {
+  publishJson = JSON.parse(publishText);
+} catch {}
+
+const actuallyPublished =
+  publishResp.ok &&
+  Number(publishJson?.status) === 3 &&
+  !!publishJson?.datePublished &&
+  !!publishJson?.issueId;
+
 steps.push({
   step: "publishPublication",
   status: publishResp.status,
-  ok: publishResp.ok,
+  ok: actuallyPublished,
+});
+
+console.log("[publish]", {
+  author: c.author_email,
+  reviewer: c.reviewer_email,
+  journal: c.journal_contact_email,
+  frequencyDays: c.publication_frequency_days,
+  publishMode: c.ojs_publish_mode,
 });
 
 
+const issuePublished = !!issueInfo?.issue?.published;
+const frequencyDays = Number(c.publication_frequency_days ?? 0);
+const emailResults = [];
+const noticeRecipients = [
+  c.author_email,
+  c.reviewer_email,
+  c.journal_contact_email,
+].filter(Boolean);
 
-//const { galleyId } = await publishSubmission({
-//  submissionId,
-//  publicationId,
-//  submissionFileId: articleSubmissionFileId,
-//  issueId: 1,
-//});
+if (actuallyPublished) {
+  // publish now, verify status 3, then release payment
+} else if (frequencyDays === 0) {
+  // continuous journal failed to publish immediately
+  // insert pending_publications status = continuous_warning
+  // cure_deadline = NOW + 7 days
+  // notify author/reviewer/journal
+  // do NOT publish, do NOT pay
 
-//steps.push({
-//  step: "publishSubmission",
-//  status: 200,
-//  ok: true,
-//});
-//
-//const verifyResp = await fetch(
-//  `${c.ojs_base_url}/api/v1/submissions/${submissionId}/publications/${publicationId}`,
-//  {
-//    headers: {
-//      Authorization: `Bearer ${c.ojs_api_token}`,
-//      Accept: "application/json",
-//    },
-//  }
-//);
+} else {
+  // Issue-based journal: article has been accepted and scheduled,
+  // but the issue itself has not yet been published.
 
-//const verifyText = await verifyResp.text();
+  await q(
+    `
+    INSERT INTO pending_publications
+    (
+      contract_id,
+      journal_id,
+      submission_id,
+      publication_id,
+      ojs_issue_id,
+      publication_frequency_days,
+      status,
+      expected_publish_by,
+      warning_sent_at,
+      cure_deadline,
+      published_at
+    )
+    VALUES
+    (
+      ?, ?, ?, ?, ?, ?,
+      'future_issue_waiting',
+      DATE_ADD(NOW(), INTERVAL ? DAY),
+      NOW(),
+      NULL,
+      NULL
+    )
+    ON DUPLICATE KEY UPDATE
+      journal_id = VALUES(journal_id),
+      submission_id = VALUES(submission_id),
+      publication_id = VALUES(publication_id),
+      ojs_issue_id = VALUES(ojs_issue_id),
+      publication_frequency_days = VALUES(publication_frequency_days),
+      status = 'future_issue_waiting',
+      expected_publish_by = VALUES(expected_publish_by),
+      warning_sent_at = NOW(),
+      cure_deadline = NULL,
+      published_at = NULL,
+      updated_at = NOW()
+    `,
+    [
+      contractId,
+      c.selected_journal_id,
+      submissionId,
+      publicationId,
+      issueId,
+      frequencyDays,
+      frequencyDays,
+    ]
+  );
 
-//steps.push({
-//  step: "verifyPublication",
-//  status: verifyResp.status,
-//  ok: verifyResp.ok,
-//});
+  steps.push({
+    step: "pendingPublicationFutureIssue",
+    status: 200,
+    ok: true,
+  });
 
+  // Later: send notification emails here.
+
+const futureIssueSubject =
+  "Alexandria Review – Article scheduled for future publication";
+
+const futureIssueBodyLines = [
+  `Hello,`,
+  ``,
+  `The article has completed the Alexandria Review workflow and has been uploaded to the journal.`,
+  ``,
+  `Article: ${articleTitle}`,
+  `Journal: ${c.journal_name || "the selected journal"}`,
+  ``,
+  `Status:`,
+  `The article has been accepted and scheduled for publication in a future issue.`,
+  ``,
+  `Expected publication window: ${frequencyDays} days.`,
+  ``,
+  `Funds remain securely held in escrow. Reviewer compensation and journal compensation will not be released until Alexandria Review confirms that the article has actually been published.`,
+  ``,
+  `Alexandria Review will monitor the journal for publication. If the journal does not publish within the expected publication window, Alexandria Review will open a pending-publication review and notify the author, reviewer, and journal of the available resolution options.`,
+  ``,
+  `Thank you,`,
+  `Alexandria Review`,
+];
+
+for (const to of noticeRecipients) {
+  try {
+    const mailResult = await sendMail(
+      to,
+      futureIssueSubject,
+      futureIssueBodyLines.join("\n")
+    );
+
+    console.log("[future-issue-email]", {
+      to,
+      subject: futureIssueSubject,
+      bodyLines: futureIssueBodyLines.length,
+    });
+
+
+    emailResults.push({
+      to,
+      ok: true,
+      result: mailResult || null,
+    });
+  } catch (e) {
+    emailResults.push({
+      to,
+      ok: false,
+      error: String(e?.message || e),
+    });
+  }
+}
+
+steps.push({
+  step: "notifyFutureIssuePending",
+  status: 200,
+  ok: emailResults.length > 0 && emailResults.every(r => r.ok),
+});
+
+}
 
 return res.json({
   ok: submitResp.ok,
@@ -2081,7 +1749,10 @@ return res.json({
   scheduleResponse: scheduleText,
   publishStatus: publishResp.status,
   publishResponse: publishText,
+  actuallyPublished,
   issueInfo,
+  emailResults,
+  noticeRecipients,
   steps,
 });
   } catch (e) {
