@@ -1,6 +1,7 @@
 // backend/routes/journals.js
 import express from 'express';
 import { runJournalMarketSummary } from "../lib/marketCore.js";
+import crypto from "crypto";
 
 // helper
 const normWallet = (w) => String(w || '').trim().toLowerCase();
@@ -285,6 +286,125 @@ router.post('/verify', requireLibrary, async (req, res) => {
   }
 });
 
+// GET /api/journals/verify-pending/:token
+router.get('/verify-pending/:token', async (req, res) => {
+  const token = String(req.params.token || '').trim();
+
+  if (!/^[a-f0-9]{64}$/i.test(token)) {
+    return res.status(400).send('Invalid verification token.');
+  }
+
+  try {
+    const rows = await q(
+      `SELECT *
+       FROM journals_pending
+       WHERE verification_token = ?
+         AND status = 'pending_verification'
+       LIMIT 1`,
+      [token]
+    );
+
+    if (!rows.length) {
+      return res.status(404).send('Verification link not found.');
+    }
+
+    const p = rows[0];
+
+    if (new Date(p.verification_expires_at).getTime() < Date.now()) {
+      await q(
+        `UPDATE journals_pending
+         SET status = 'expired', updated_at = NOW()
+         WHERE id = ?`,
+        [p.id]
+      );
+
+      return res.status(410).send('Verification link has expired.');
+    }
+
+    const result = await q(
+      `INSERT INTO journals
+       (
+         library_id,
+         name,
+         slug,
+         status,
+         contact_email,
+         wallet_address,
+
+         ojs_base_url,
+         ojs_version_reported,
+         ojs_auth_method,
+         ojs_api_token,
+         ojs_section_default_id,
+         ojs_section_unacceptable_id,
+         ojs_publish_mode,
+         publication_frequency_days,
+         ojs_issue_default_id,
+         ojs_galley_label_default,
+         ojs_enabled,
+         ojs_timeout_ms,
+         ojs_contact_email,
+         ojs_notes,
+
+         created_at,
+         updated_at
+       )
+       VALUES
+       (
+         ?, ?, ?, 'draft', ?, ?,
+
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+
+         NOW(),
+         NOW()
+       )`,
+      [
+        p.library_id,
+        p.name,
+        p.slug,
+        p.contact_email,
+        p.wallet_address,
+
+        p.ojs_base_url,
+        p.ojs_version_reported,
+        p.ojs_auth_method,
+        p.ojs_api_token,
+        p.ojs_section_default_id,
+        p.ojs_section_unacceptable_id,
+        p.ojs_publish_mode,
+        p.publication_frequency_days,
+        p.ojs_issue_default_id,
+        p.ojs_galley_label_default,
+        p.ojs_enabled,
+        p.ojs_timeout_ms,
+        p.ojs_contact_email,
+        p.ojs_notes,
+      ]
+    );
+
+    await q(
+      `DELETE FROM journals_pending WHERE id = ?`,
+      [p.id]
+    );
+
+    const frontendBase =
+      process.env.FRONTEND_BASE_URL || 'https://alexandriareview.org';
+
+    return res.redirect(
+      `${frontendBase}/library/journal/dashboard?journal_verified=1&journal_id=${result.insertId}`
+    );
+  } catch (e) {
+    console.error('verify pending journal error:', e);
+
+    if (e?.code === 'ER_DUP_ENTRY') {
+      return res.status(409).send('Journal name is already registered.');
+    }
+
+    return res.status(500).send('Could not verify journal registration.');
+  }
+});
+
+
 // POST /api/journals/:id/ojs/verify
 router.post('/:id/ojs/verify', requireLibrary, async (req, res) => {
   try {
@@ -341,7 +461,211 @@ router.post('/:id/ojs/verify', requireLibrary, async (req, res) => {
     res.status(500).json({ error: 'server_error' });
   }
 });
+// POST /api/journals/register-pending
+// Full journal registration. Saves to journals_pending and sends verification email.
+// Does NOT create a journals row until email verification succeeds.
+router.post('/register-pending', requireLibrary, async (req, res) => {
+  const b = req.body || {};
 
+  const name = String(b.name || '').trim();
+  const contactEmail = String(b.contact_email || '').trim();
+  const wallet = normWallet(b.wallet_address);
+
+  if (!name) return res.status(400).json({ error: 'name_required' });
+
+  if (!contactEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+    return res.status(400).json({ error: 'valid_contact_email_required' });
+  }
+
+  if (!wallet || !isEth(wallet)) {
+    return res.status(400).json({ error: 'invalid_wallet' });
+  }
+
+  const slug = slugify(name);
+
+  const baseUrl = trimBase(b.ojs_base_url || '');
+  const token = String(b.ojs_api_token || '').trim();
+  const authMeth = b.ojs_auth_method || 'bearer';
+  const versionRep = String(b.ojs_version_reported || '').trim() || null;
+
+  if (!baseUrl || !token) {
+    return res.status(400).json({ error: 'base_url_and_token_required' });
+  }
+
+  if (!['bearer', 'x-api-key', 'cookie'].includes(authMeth)) {
+    return res.status(400).json({ error: 'invalid_auth_method' });
+  }
+
+  const enabled = b.ojs_enabled ? 1 : 0;
+  if (!enabled) {
+    return res.status(400).json({ error: 'ojs_automation_required' });
+  }
+
+  const sectionDefault = toIntOrNull(b.ojs_section_default_id);
+  const sectionUnacceptable = toIntOrNull(b.ojs_section_unacceptable_id);
+
+  if (!sectionDefault || !sectionUnacceptable) {
+    return res.status(400).json({ error: 'section_ids_required' });
+  }
+
+  const publishMode = b.ojs_publish_mode === 'issue' ? 'issue' : 'continuous';
+
+  const issueDefault =
+    publishMode === 'issue'
+      ? toIntOrNull(b.ojs_issue_default_id)
+      : null;
+
+  if (publishMode === 'issue' && !issueDefault) {
+    return res.status(400).json({ error: 'issue_id_required' });
+  }
+
+  const effectiveFrequencyDays =
+    publishMode === 'continuous'
+      ? 0
+      : toIntOrNull(b.publication_frequency_days);
+
+  if (
+    publishMode === 'issue' &&
+    (!effectiveFrequencyDays || effectiveFrequencyDays <= 0)
+  ) {
+    return res.status(400).json({ error: 'publication_frequency_required' });
+  }
+
+  const galleyLabel = String(b.ojs_galley_label_default || 'PDF').trim().slice(0, 50);
+  const timeoutMs = toIntOrNull(b.ojs_timeout_ms) || 15000;
+  const ojsContact = String(b.ojs_contact_email || '').trim() || null;
+  const notes = String(b.ojs_notes || '').trim() || null;
+
+  const verificationToken = crypto.randomBytes(32).toString('hex');
+
+  try {
+    const existing = await q(
+      `SELECT id FROM journals WHERE name = ? LIMIT 1`,
+      [name]
+    );
+
+    if (existing.length) {
+      return res.status(409).json({ error: 'journal_name_already_registered' });
+    }
+
+    const pending = await q(
+      `SELECT id
+       FROM journals_pending
+       WHERE name = ?
+         AND status = 'pending_verification'
+         AND verification_expires_at > NOW()
+       LIMIT 1`,
+      [name]
+    );
+
+    if (pending.length) {
+      return res.status(409).json({ error: 'journal_name_pending_verification' });
+    }
+
+    const result = await q(
+      `INSERT INTO journals_pending
+       (
+         library_id,
+         name,
+         slug,
+         contact_email,
+         wallet_address,
+         status,
+         verification_token,
+         verification_expires_at,
+
+         ojs_base_url,
+         ojs_version_reported,
+         ojs_auth_method,
+         ojs_api_token,
+         ojs_section_default_id,
+         ojs_section_unacceptable_id,
+         ojs_publish_mode,
+         publication_frequency_days,
+         ojs_issue_default_id,
+         ojs_galley_label_default,
+         ojs_enabled,
+         ojs_timeout_ms,
+         ojs_contact_email,
+         ojs_notes
+       )
+       VALUES
+       (
+         ?, ?, ?, ?, ?,
+         'pending_verification',
+         ?,
+         DATE_ADD(NOW(), INTERVAL 24 HOUR),
+
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       )`,
+      [
+        req.libraryId,
+        name,
+        slug,
+        contactEmail,
+        wallet,
+        verificationToken,
+
+        baseUrl,
+        versionRep,
+        authMeth,
+        token,
+        sectionDefault,
+        sectionUnacceptable,
+        publishMode,
+        effectiveFrequencyDays,
+        issueDefault,
+        galleyLabel,
+        enabled,
+        timeoutMs,
+        ojsContact,
+        notes,
+      ]
+    );
+
+    const publicBase =
+      process.env.PUBLIC_BASE_URL || 'https://alexandriareview.org';
+
+    const verifyUrl =
+      `${publicBase}/api/journals/verify-pending/${verificationToken}`;
+
+    if (typeof sendMail === 'function') {
+      await sendMail(
+        contactEmail,
+        'Alexandria Review – Verify journal registration',
+        [
+          `A journal registration was submitted for: ${name}`,
+          '',
+          'Please verify this journal contact email within 24 hours:',
+          '',
+          verifyUrl,
+          '',
+          'The journal will not be registered until this email address is verified.',
+          '',
+          'If you did not request this registration, ignore this email.',
+          '',
+          'Sincerely,',
+          'Alexandria Review',
+        ].join('\n')
+      );
+    }
+
+    return res.status(201).json({
+      ok: true,
+      pending: true,
+      pending_id: result.insertId,
+      message: 'Verification email sent.',
+    });
+  } catch (e) {
+    console.error('journals register-pending error:', e);
+
+    if (e?.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'duplicate_pending_or_journal_name' });
+    }
+
+    return res.status(500).json({ error: 'db_error' });
+  }
+});
   // Create a journal for the logged-in library (wallet required)
   router.post('/', requireLibrary, (req, res) => {
     const { name, contact_email, wallet_address, status = 'draft' } = req.body || {};
@@ -392,76 +716,119 @@ router.put('/:id/ojs', requireLibrary, (req, res) => {
   const id = Number(req.params.id || 0);
   if (!id) return res.status(400).json({ error: 'invalid_id' });
 
-  // ensure journal belongs to this library
-  db.query('SELECT id FROM journals WHERE id=? AND library_id=?', [id, req.libraryId], (err, rows) => {
-    if (err) return res.status(500).json({ error: 'db_error' });
-    if (!rows || !rows.length) return res.status(404).json({ error: 'not_found' });
+  db.query(
+    'SELECT id FROM journals WHERE id=? AND library_id=?',
+    [id, req.libraryId],
+    (err, rows) => {
+      if (err) return res.status(500).json({ error: 'db_error' });
+      if (!rows || !rows.length) return res.status(404).json({ error: 'not_found' });
 
-    const b = req.body || {};
+      const b = req.body || {};
 
-    // basic validation / normalization
-    const baseUrl     = trimBase(b.ojs_base_url || '');
-    const token       = (b.ojs_api_token || '').trim();
-    const authMeth    = (b.ojs_auth_method || 'bearer');
-    const versionRep  = (b.ojs_version_reported || '').trim() || null;
+      const baseUrl = trimBase(b.ojs_base_url || '');
+      const token = (b.ojs_api_token || '').trim();
+      const authMeth = b.ojs_auth_method || 'bearer';
+      const versionRep = (b.ojs_version_reported || '').trim() || null;
 
-    if (!baseUrl || !token) return res.status(400).json({ error: 'base_url_and_token_required' });
-    if (!['bearer','x-api-key','cookie'].includes(authMeth)) return res.status(400).json({ error: 'invalid_auth_method' });
-
-    const sectionDefault      = toIntOrNull(b.ojs_section_default_id);
-    const sectionUnacceptable = toIntOrNull(b.ojs_section_unacceptable_id);
-    if (!sectionDefault || !sectionUnacceptable) return res.status(400).json({ error: 'section_ids_required' });
-
-    const publishMode = (b.ojs_publish_mode === 'issue') ? 'issue' : 'continuous';
-    const issueDefault = publishMode === 'issue' ? toIntOrNull(b.ojs_issue_default_id) : null;
-    if (publishMode === 'issue' && !issueDefault) return res.status(400).json({ error: 'issue_id_required' });
-
-    const galleyLabel = (b.ojs_galley_label_default || 'PDF').trim().slice(0, 50);
-    const enabled     = (b.ojs_enabled ? 1 : 0);
-    const timeoutMs   = toIntOrNull(b.ojs_timeout_ms) || 15000;
-    const contact     = (b.ojs_contact_email || '').trim() || null;
-    const notes       = (b.ojs_notes || '').trim() || null;
-
-    // persist
-    db.query(
-      `UPDATE journals SET
-        ojs_base_url = ?,
-        ojs_version_reported = ?,
-        ojs_auth_method = ?,
-        ojs_api_token = ?,
-        ojs_section_default_id = ?,
-        ojs_section_unacceptable_id = ?,
-        ojs_publish_mode = ?,
-        ojs_issue_default_id = ?,
-        ojs_galley_label_default = ?,
-        ojs_enabled = ?,
-        ojs_timeout_ms = ?,
-        ojs_contact_email = ?,
-        ojs_notes = ?,
-        updated_at = NOW()
-       WHERE id = ?`,
-      [
-        baseUrl,
-        versionRep,
-        authMeth,
-        token,
-        sectionDefault,
-        sectionUnacceptable,
-        publishMode,
-        issueDefault,
-        galleyLabel,
-        enabled,
-        timeoutMs,
-        contact,
-        notes,
-        id
-      ],
-      (err2, result) => {
-        if (err2) return res.status(500).json({ error: 'db_error' });
-        return res.json({ ok: true, id });
+      if (!baseUrl || !token) {
+        return res.status(400).json({ error: 'base_url_and_token_required' });
       }
-    );
-  });
+
+      if (!['bearer', 'x-api-key', 'cookie'].includes(authMeth)) {
+        return res.status(400).json({ error: 'invalid_auth_method' });
+      }
+
+      const enabled = b.ojs_enabled ? 1 : 0;
+      if (!enabled) {
+        return res.status(400).json({
+          error: 'ojs_automation_required',
+        });
+      }
+
+      const sectionDefault = toIntOrNull(b.ojs_section_default_id);
+      const sectionUnacceptable = toIntOrNull(b.ojs_section_unacceptable_id);
+
+      if (!sectionDefault || !sectionUnacceptable) {
+        return res.status(400).json({ error: 'section_ids_required' });
+      }
+
+      const publishMode = b.ojs_publish_mode === 'issue' ? 'issue' : 'continuous';
+
+      const issueDefault =
+        publishMode === 'issue'
+          ? toIntOrNull(b.ojs_issue_default_id)
+          : null;
+
+      if (publishMode === 'issue' && !issueDefault) {
+        return res.status(400).json({ error: 'issue_id_required' });
+      }
+
+      const effectiveFrequencyDays =
+        publishMode === 'continuous'
+          ? 0
+          : toIntOrNull(b.publication_frequency_days);
+
+      if (
+        publishMode === 'issue' &&
+        (!effectiveFrequencyDays || effectiveFrequencyDays <= 0)
+      ) {
+        return res.status(400).json({
+          error: 'publication_frequency_required',
+        });
+      }
+
+      const galleyLabel = (b.ojs_galley_label_default || 'PDF').trim().slice(0, 50);
+      const timeoutMs = toIntOrNull(b.ojs_timeout_ms) || 15000;
+      const contact = (b.ojs_contact_email || '').trim() || null;
+      const notes = (b.ojs_notes || '').trim() || null;
+
+      db.query(
+        `UPDATE journals SET
+          ojs_base_url = ?,
+          ojs_version_reported = ?,
+          ojs_auth_method = ?,
+          ojs_api_token = ?,
+          ojs_section_default_id = ?,
+          ojs_section_unacceptable_id = ?,
+          ojs_publish_mode = ?,
+          publication_frequency_days = ?,
+          ojs_issue_default_id = ?,
+          ojs_galley_label_default = ?,
+          ojs_enabled = ?,
+          ojs_timeout_ms = ?,
+          ojs_contact_email = ?,
+          ojs_notes = ?,
+          updated_at = NOW()
+         WHERE id = ?`,
+        [
+          baseUrl,
+          versionRep,
+          authMeth,
+          token,
+          sectionDefault,
+          sectionUnacceptable,
+          publishMode,
+          effectiveFrequencyDays,
+          issueDefault,
+          galleyLabel,
+          enabled,
+          timeoutMs,
+          contact,
+          notes,
+          id,
+        ],
+        (err2) => {
+          if (err2) return res.status(500).json({ error: 'db_error' });
+          return res.json({
+            ok: true,
+            id,
+            publication_frequency_days: effectiveFrequencyDays,
+            ojs_enabled: true,
+          });
+        }
+      );
+    }
+  );
 });
 
 

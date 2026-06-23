@@ -246,10 +246,12 @@ async function ensureContractFromBlacklist(blacklistId) {
     `
     SELECT id, contract_status
     FROM reviewer_journal_contracts
-    WHERE created_from_blacklist_id = ?
+    WHERE reviewer_id = ?
+      AND journal_id = ?
+      AND contract_status = 'active'
     LIMIT 1
     `,
-    [blacklistId]
+    [b.reviewer_id, b.selected_journal_id]
   );
 
   let contractId = null;
@@ -279,7 +281,6 @@ async function ensureContractFromBlacklist(blacklistId) {
         journal_id,
         agreed_percent,
         contract_status,
-        created_from_blacklist_id,
         created_at,
         updated_at
       )
@@ -521,11 +522,16 @@ const maxRevisions = terms.max_revisions || null;
 
   // Idempotency: if contract already exists, do not create/lock twice.
   const existingContracts = await q(
-    `SELECT id
-     FROM author_reviewer_contracts
-     WHERE created_from_blacklist_id = ?
-     LIMIT 1`,
-    [blacklistId]
+    `
+    SELECT id
+    FROM author_reviewer_contracts
+    WHERE author_id = ?
+      AND reviewer_id = ?
+      AND submission_id = ?
+      AND contract_status IN ('active', 'fulfilled')
+    LIMIT 1
+    `,
+    [b.author_id, b.reviewer_id, b.submission_id]
   );
 
   let contractId = existingContracts?.[0]?.id || null;
@@ -544,7 +550,6 @@ if (!contractId) {
          selected_journal_id,
          agreed_eth,
          contract_status,
-         created_from_blacklist_id,
          escrow_locked,
          created_at,
          updated_at,

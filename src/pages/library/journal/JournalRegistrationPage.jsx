@@ -46,8 +46,9 @@ export default function JournalRegistrationPage() {
   const [timeoutMs, setTimeoutMs]       = useState('15000');
   const [galleyLabel, setGalleyLabel]   = useState('PDF');
   const [contactOjsEmail, setContactOjsEmail] = useState('');
-  const [ojsEnabled, setOjsEnabled]     = useState(true);
+  const [ojsEnabled, setOjsEnabled] = useState(false);
   const [publishMode, setPublishMode]   = useState('continuous'); // continuous | issue
+  const [publicationFrequencyDays, setPublicationFrequencyDays] = useState('0');
   const [sectionDefaultId, setSectionDefaultId] = useState('');
   const [sectionUnaccId, setSectionUnaccId]     = useState('');
   const [issueDefaultId, setIssueDefaultId]     = useState('');
@@ -116,96 +117,149 @@ export default function JournalRegistrationPage() {
   };
 
   // SAVE everything in one go; rollback on failure
-  const onRegister = async (e) => {
-    e.preventDefault();
-    setErr(''); setOk('');
-    setOk('Registering journal… please wait a few seconds.');
+const onRegister = async (e) => {
+  e.preventDefault();
+  setErr('');
+  setOk('');
 
-    if (!name.trim())      return setErr('Journal name is required.');
-    if (!isEth(wallet))    return setErr('Enter a valid Ethereum address (0x…40 hex).');
-    // OJS required for automation; if you want to allow “save without OJS”, relax these:
-    if (!isUrlLike(ojsBase))   return setErr('Enter a valid OJS Base URL starting with http/https.');
-    if (!ojsToken.trim())      return setErr('API token/key is required.');
-    if (!sectionDefaultId)     return setErr('Select acceptable (default) Section.');
-    if (!sectionUnaccId)       return setErr('Select Unacceptable Section.');
-    if (publishMode === 'issue' && !issueDefaultId) return setErr('Select a Default Issue for Issue mode.');
+  if (!name.trim()) return setErr('Journal name is required.');
 
-    let createdId = null;
+  if (!contactEmail.trim()) {
+    return setErr('A valid journal contact email is required.');
+  }
 
-    try {
-      setWorking(true);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim())) {
+    return setErr('Enter a valid journal contact email.');
+  }
 
-      // 1) create journal
-      const r1 = await fetch(`${API}/api/journals`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim(),
-          contact_email: contactEmail.trim() || undefined,
-          wallet_address: norm(wallet),
-        }),
-      });
-      if (r1.status === 409) throw new Error('A journal with that slug already exists for this library.');
-      if (!r1.ok) throw new Error('Create failed.');
-      const j = await r1.json().catch(() => ({}));
-      createdId = j?.id;
-      if (!createdId) throw new Error('Journal created but id missing in response.');
+  if (!isEth(wallet)) {
+    return setErr('Enter a valid Ethereum address (0x…40 hex).');
+  }
 
-      // 2) verify OJS (optional but helpful; if you want to proceed even if verify fails, change logic)
-      const v = await runVerify(createdId, /*showErrors*/true);
-      if (!v.ok) throw new Error('Verification failed. Please check base URL, token, and permissions.');
+  if (!ojsEnabled) {
+    return setErr(
+      'You must authorize OJS automation to register a journal with Alexandria Review.'
+    );
+  }
 
-      // (Auto-pick defaults if not chosen—already required above)
+  if (!isUrlLike(ojsBase)) {
+    return setErr('Enter a valid OJS Base URL starting with http/https.');
+  }
 
-      // 3) save OJS
-      const r2 = await fetch(`${API}/api/journals/${createdId}/ojs`, {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ojs_base_url: trimBase(ojsBase),
-          ojs_version_reported: ojsVersion.trim() || null,
-          ojs_auth_method: ojsAuth,
-          ojs_api_token: ojsToken.trim(),
-          ojs_section_default_id: Number(sectionDefaultId),
-          ojs_section_unacceptable_id: Number(sectionUnaccId),
-          ojs_publish_mode: publishMode,
-          ojs_issue_default_id: publishMode === 'issue' ? Number(issueDefaultId) : null,
-          ojs_galley_label_default: (galleyLabel.trim() || 'PDF').slice(0,50),
-          ojs_enabled: !!ojsEnabled,
-          ojs_timeout_ms: Number(timeoutMs) || 15000,
-          ojs_contact_email: contactOjsEmail.trim() || null,
-          ojs_notes: notes.trim() || null,
-        }),
-      });
-      const s2 = await r2.json().catch(() => ({}));
-      if (!r2.ok || s2?.error) throw new Error(s2?.error || 'Save OJS settings failed.');
-      setOk('');
-      setOk('Journal registered and OJS configured.');
-      // wipe and leave
-      setName(''); setContactEmail(''); setWallet('');
-      setOjsBase(''); setOjsVersion(''); setOjsAuth('bearer'); setOjsToken('');
-      setTimeoutMs('15000'); setGalleyLabel('PDF'); setContactOjsEmail('');
-      setOjsEnabled(true); setPublishMode('continuous');
-      setSectionDefaultId(''); setSectionUnaccId(''); setIssueDefaultId('');
-      setNotes('');
-      nav('/library/journal/dashboard');
-    } catch (e) {
-      setErr(e?.message || 'Registration failed.');
-      // rollback partial journal
-      if (createdId) {
-        try {
-          await fetch(`${API}/api/journals/${createdId}`, {
-            method: 'DELETE',
-            credentials: 'include',
-          });
-        } catch {}
+  if (ojsAuth === 'cookie') {
+    const okCookie = window.confirm(
+      'Cookie authentication is not recommended for automated journal workflows. Bearer token authentication is preferred. Continue anyway?'
+    );
+    if (!okCookie) return;
+  }
+
+  if (!ojsToken.trim()) return setErr('API token/key is required.');
+  if (!sectionDefaultId) return setErr('Select acceptable (default) Section.');
+  if (!sectionUnaccId) return setErr('Select Unacceptable Section.');
+
+  if (publishMode === 'issue' && !issueDefaultId) {
+    return setErr('Select a Default Issue for Issue mode.');
+  }
+
+  if (
+    publishMode === 'issue' &&
+    (!publicationFrequencyDays || Number(publicationFrequencyDays) <= 0)
+  ) {
+    return setErr(
+      'Issue mode journals must specify the number of days between publications.'
+    );
+  }
+
+  try {
+    setWorking(true);
+    setOk('Submitting journal registration…');
+
+    const r = await fetch(`${API}/api/journals/register-pending`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: name.trim(),
+        contact_email: contactEmail.trim(),
+        wallet_address: norm(wallet),
+
+        ojs_base_url: trimBase(ojsBase),
+        ojs_version_reported: ojsVersion.trim() || null,
+        ojs_auth_method: ojsAuth,
+        ojs_api_token: ojsToken.trim(),
+
+        ojs_section_default_id: Number(sectionDefaultId),
+        ojs_section_unacceptable_id: Number(sectionUnaccId),
+
+        ojs_publish_mode: publishMode,
+        publication_frequency_days:
+          publishMode === 'continuous'
+            ? 0
+            : Number(publicationFrequencyDays),
+
+        ojs_issue_default_id:
+          publishMode === 'issue'
+            ? Number(issueDefaultId)
+            : null,
+
+        ojs_galley_label_default: (galleyLabel.trim() || 'PDF').slice(0, 50),
+        ojs_enabled: !!ojsEnabled,
+        ojs_timeout_ms: Number(timeoutMs) || 15000,
+        ojs_contact_email: contactOjsEmail.trim() || null,
+        ojs_notes: notes.trim() || null,
+      }),
+    });
+
+    const data = await r.json().catch(() => ({}));
+
+    if (!r.ok || data?.error) {
+      if (data?.error === 'journal_name_already_registered') {
+        throw new Error('A journal with that name is already registered.');
       }
-    } finally {
-      setWorking(false);
+
+      if (data?.error === 'journal_name_pending_verification') {
+        throw new Error(
+          'A journal with that name is already pending email verification.'
+        );
+      }
+
+      if (data?.error === 'valid_contact_email_required') {
+        throw new Error('A valid journal contact email is required.');
+      }
+
+      throw new Error(data?.error || 'Journal registration failed.');
     }
-  };
+
+    setOk(
+      'Verification email sent. The journal will be registered after the contact email is verified.'
+    );
+
+    setName('');
+    setContactEmail('');
+    setWallet('');
+    setOjsBase('');
+    setOjsVersion('');
+    setOjsAuth('bearer');
+    setOjsToken('');
+    setTimeoutMs('15000');
+    setGalleyLabel('PDF');
+    setContactOjsEmail('');
+    setOjsEnabled(false);
+    setPublishMode('continuous');
+    setPublicationFrequencyDays('0');
+    setSectionDefaultId('');
+    setSectionUnaccId('');
+    setIssueDefaultId('');
+    setNotes('');
+    setSections([]);
+    setIssues([]);
+    setDetectedAuth(null);
+  } catch (e) {
+    setErr(e?.message || 'Registration failed.');
+  } finally {
+    setWorking(false);
+  }
+};
 
   // Allow the user to manually “Verify & Load” sections/issues before submitting
 
@@ -299,7 +353,7 @@ const handleVerifyClick = async () => {
                 value={name} onChange={(e)=>setName(e.target.value)} />
             </div>
             <div className="space-y-1">
-              <label className="text-sm font-medium">Contact email (optional)</label>
+              <label className="text-sm font-medium">Contact email (required)</label>
               <input className="w-full border rounded-lg p-2" type="email" placeholder="editor@yourjournal.org"
                 value={contactEmail} onChange={(e)=>setContactEmail(e.target.value)} />
             </div>
@@ -333,14 +387,28 @@ const handleVerifyClick = async () => {
             </div>
 
             <div className="space-y-1">
-              <label className="text-sm font-medium">Auth Method</label>
-              <select className="w-full border rounded-lg p-2"
-                value={ojsAuth} onChange={(e)=>setOjsAuth(e.target.value)}>
-                <option value="bearer">Bearer</option>
-                <option value="x-api-key">X-API-Key</option>
-                <option value="cookie">Cookie</option>
+              <label className="text-sm font-medium">
+                Authentication Method
+              </label>
+
+              <select
+                className="w-full border rounded-lg p-2"
+                value={ojsAuth}
+                onChange={(e) => setOjsAuth(e.target.value)}
+              >
+              <option value="bearer">Bearer Token (recommended)</option>
+              <option value="x-api-key">X-API-Key</option>
+              <option value="cookie">Cookie (not recommended)</option>
               </select>
-              {detectedAuth && <p className="text-xs text-gray-600">Detected: {detectedAuth}</p>}
+
+              {ojsAuth === 'cookie' && (
+                <p className="text-xs text-amber-700">
+                  Cookie authentication is not recommended. Alexandria Review requires
+                  reliable unattended access to verify sections, upload files, monitor
+                  publication status, and perform automated publication workflows.
+                  Bearer token authentication is preferred.
+                </p>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -351,8 +419,19 @@ const handleVerifyClick = async () => {
 
             <div className="space-y-1">
               <label className="text-sm font-medium">Publish Mode</label>
-              <select className="w-full border rounded-lg p-2"
-                value={publishMode} onChange={(e)=>setPublishMode(e.target.value)}>
+              <select
+                className="w-full border rounded-lg p-2"
+                value={publishMode}
+                onChange={(e) => {
+                  const mode = e.target.value;
+                  setPublishMode(mode);
+
+                  if (mode === 'continuous') {
+                    setPublicationFrequencyDays('0');
+                    setIssueDefaultId('');
+                  }
+                }}
+              >
                 <option value="continuous">Continuous</option>
                 <option value="issue">Issue</option>
               </select>
@@ -360,12 +439,21 @@ const handleVerifyClick = async () => {
 
             {publishMode === 'issue' && (
               <div className="space-y-1">
-                <label className="text-sm font-medium">Default Issue</label>
-                <select className="w-full border rounded-lg p-2"
-                  value={issueDefaultId} onChange={(e)=>setIssueDefaultId(e.target.value)}>
-                  <option value="">— select —</option>
-                  {issues.map(i => <option key={i.id} value={i.id}>{i.title || `Issue #${i.id}`}</option>)}
-                </select>
+                <label className="text-sm font-medium">
+                  Publication frequency days
+                </label>
+                <input
+                  className="w-full border rounded-lg p-2"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="31"
+                  value={publicationFrequencyDays}
+                  onChange={(e) => setPublicationFrequencyDays(e.target.value)}
+                />
+                <p className="text-xs text-gray-600">
+                  Number of days between issue publications. Example: 31 for monthly, 62 for bi-monthly.
+                </p>
               </div>
             )}
 
@@ -433,7 +521,11 @@ const handleVerifyClick = async () => {
             <label className="flex items-center gap-2">
               <input type="checkbox" className="accent-black"
                 checked={ojsEnabled} onChange={(e)=>setOjsEnabled(e.target.checked)} />
-              <span className="text-sm">Enable automation for this journal</span>
+               <span className="text-sm">
+                 I authorize Alexandria Review to automate OJS submission, production,
+                 galley, scheduling, publication-status monitoring, and related workflow
+                 actions for this journal.
+              </span>
             </label>
             <button type="button" onClick={handleVerifyClick} className="px-3 py-2 border rounded-lg">
               Verify & Load Sections (info)
@@ -447,8 +539,7 @@ const handleVerifyClick = async () => {
             <button type="button" onClick={() => nav('/library/journal/dashboard')} className="px-3 py-2 border rounded-lg">
               Cancel
             </button>
-
-            <button type="submit" disabled={working || verifying || !sections.length || !sectionDefaultId || !sectionUnaccId}
+            <button type="submit" disabled={working || verifying || !sections.length || !sectionDefaultId || !sectionUnaccId || !ojsEnabled}
               className="px-4 py-2 rounded-lg text-white bg-black hover:bg-gray-900 disabled:opacity-60">
               {working ? 'Registering…' : 'Register Journal'}
             </button>

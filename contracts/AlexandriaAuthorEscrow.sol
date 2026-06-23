@@ -9,6 +9,7 @@ contract AlexandriaAuthorEscrow {
 
     event Deposited(address indexed author, uint256 amount);
     event Withdrawn(address indexed author, uint256 amount);
+    event Released(address indexed author, address indexed recipient, uint256 amount, string reason);
     event Paused(address indexed by);
     event Unpaused(address indexed by);
     event OwnershipTransferred(address indexed oldOwner, address indexed newOwner);
@@ -48,6 +49,37 @@ contract AlexandriaAuthorEscrow {
         require(ok, "transfer_failed");
 
         emit Withdrawn(msg.sender, amount);
+    }
+
+    function releaseFromAuthor(
+      address author,
+      address payable recipient,
+      uint256 amount,
+      string calldata reason
+    )
+    external
+    onlyOwner
+    whenNotPaused
+    {
+      require(author != address(0), "zero_author");
+      require(recipient != address(0), "zero_recipient");
+      require(amount > 0, "zero_amount");
+      require(balances[author] >= amount, "insufficient_balance");
+
+      balances[author] -= amount;
+
+      (bool ok, ) = recipient.call{value: amount}("");
+      require(ok, "transfer_failed");
+
+      emit Released(author, recipient, amount, reason);
+    }
+
+    function availableBalanceOf(address author)
+      external
+      view
+      returns (uint256)
+    {
+      return balances[author];
     }
 
     function balanceOf(address author) external view returns (uint256) {
