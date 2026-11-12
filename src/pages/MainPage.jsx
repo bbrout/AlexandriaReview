@@ -12,35 +12,46 @@ const MainPage = () => {
         Welcome to the Alexandria Review
       </h1>
 
-      <div className="space-y-6 w-full max-w-xs">
-        <button
-          onClick={() => navigate('/author')}
-          className="w-full py-3 px-6 bg-green-600 hover:bg-green-700 text-white rounded-lg text-lg shadow"
-        >
-          Author Portal
-        </button>
+<div className="space-y-6 w-full max-w-xs">
+  <button
+    onClick={() => navigate('/author')}
+    className="w-full py-3 px-6 bg-green-600 hover:bg-green-700 text-white rounded-lg text-lg shadow"
+  >
+    Author Portal
+  </button>
 
-        <button
-          onClick={() => navigate('/reviewer')}
-          className="w-full py-3 px-6 bg-yellow-500 hover:bg-yellow-600 text-white rounded-lg text-lg shadow"
-        >
-          Reviewer Portal
-        </button>
+  <button
+    onClick={() => navigate('/reviewer')}
+    className="w-full py-3 px-6 bg-yellow-500 hover:bg-yellow-600 text-white rounded-lg text-lg shadow"
+  >
+    Reviewer Portal
+  </button>
 
-        <button
-          onClick={() => navigate('/library')}
-          className="w-full py-3 px-6 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-lg shadow"
-        >
-          Library Portal
-        </button>
+  <button
+    onClick={() => navigate('/library')}
+    className="w-full py-3 px-6 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-lg shadow"
+  >
+    Library Portal
+  </button>
 
-        <button
-          onClick={() => navigate('/reader')}
-          className="w-full py-3 px-6 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-lg shadow"
-        >
-          Reader Portal
-        </button>
-      </div>
+  <button
+    onClick={() => navigate('/reader')}
+    className="w-full py-3 px-6 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-lg shadow"
+  >
+    Reader Portal
+  </button>
+</div>
+
+<div className="mt-8 flex justify-center">
+  <a
+    href="/documentationAlexandriaReview.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+    className="py-3 px-8 bg-gray-700 hover:bg-gray-800 text-white rounded-lg text-lg shadow"
+  >
+    User Documentation (PDF)
+  </a>
+</div>
     </div>
   )
 }

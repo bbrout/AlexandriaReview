@@ -1,6 +1,7 @@
 // backend/routes/journals.js
 import express from 'express';
 import { runJournalMarketSummary } from "../lib/marketCore.js";
+import { subjectsCompatible } from "../lib/subjectCompatibility.js";
 import crypto from "crypto";
 
 // helper
@@ -69,58 +70,6 @@ async function triggerMarketClearForJournal(journalId) {
 }
 
 
-  const normStr = (v) => {
-    if (v === null || v === undefined) return null;
-    const s = String(v).trim();
-    return s === "" ? null : s;
-  };
-
-  const extractSections = (row) => {
-    const raw = [
-      row.section_code1,
-      row.section_code2,
-      row.section_code3,
-      row.section_code4,
-      row.section_code5,
-    ];
-    const set = new Set();
-    for (const v of raw) {
-      const s = normStr(v);
-      if (s) set.add(s);
-    }
-    return set;
-  };
-
-  const subjectsCompatible = (a, b) => {
-    const classA = normStr(a.class_code);
-    const classB = normStr(b.class_code);
-    if (!classA || !classB) return false;
-    if (classA !== classB) return false;
-
-    const divA = normStr(a.division_code);
-    const divB = normStr(b.division_code);
-
-    // Symmetric division rule:
-    // - both null -> ok
-    // - one null -> ok (broad vs specific)
-    // - both non-null and equal -> ok
-    // - else -> incompatible
-    if (divA && divB && divA !== divB) {
-      return false;
-    }
-
-    const secA = extractSections(a);
-    const secB = extractSections(b);
-
-    if (secA.size === 0 && secB.size === 0) return true;
-    if (secA.size === 0 || secB.size === 0) return true;
-
-    // both non-empty: require non-empty intersection
-    for (const s of secA) {
-      if (secB.has(s)) return true;
-    }
-    return false;
-  };
 
   // Guard: must be logged in via Library Portal
   function requireLibrarySession(req, res, next) {
@@ -232,6 +181,7 @@ async function verifyOJS({ baseUrl, token, declaredAuth = 'bearer', timeoutMs = 
       FROM reviewer_journal_blacklist
       WHERE id = ?
         AND journal_id = ?
+        AND released_at IS NULL
       LIMIT 1
       `,
       [proposalId, journalId]
@@ -1382,6 +1332,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
            FROM reviewer_journal_blacklist x
            WHERE x.reviewer_id = b.reviewer_id
              AND x.journal_id = ?
+             AND x.released_at IS NULL
          )`,
         [journalId]
       );
@@ -1549,6 +1500,22 @@ router.get("/market-status", async (req, res) => {
 
         if (!journalId || !proposalId) {
           return res.status(400).json({ ok: false, error: "invalid_ids" });
+        }
+
+        // Verify that this journal belongs to the logged-in library account.
+        const ownedJournals = await q(
+          `SELECT id
+           FROM journals
+           WHERE id = ? AND library_id = ?
+           LIMIT 1`,
+          [journalId, req.session.libraryId]
+        );
+
+        if (!ownedJournals.length) {
+          return res.status(403).json({
+            ok: false,
+            error: "journal_not_owned",
+          });
         }
 
         const proposal = await loadProposalForJournal(proposalId, journalId);

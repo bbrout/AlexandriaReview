@@ -5,6 +5,9 @@ import fs from "node:fs";
 import multer from "multer";
 import PDFDocument from "pdfkit";
 import dotenv from "dotenv";
+import crypto from "node:crypto";
+import { verifyMessage } from "ethers";
+
 dotenv.config();
 
 console.log("[AUTHOR SUBMISSIONS ROUTES] file loaded");
@@ -64,6 +67,396 @@ export default function authorSubmissionsRouter(db, deps = {}) {
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 25 * 1024 * 1024 }, // per file
+  });
+
+  router.get("/list", async (req, res) => {
+    try {
+      const wallet = String(req.query.wallet || "")
+        .toLowerCase()
+        .trim();
+
+      if (!wallet) {
+        return res.status(400).json({
+          ok: false,
+          error: "missing_wallet",
+        });
+      }
+
+      const rows = await q(
+        `SELECT
+           s.id,
+           s.paper_original_name,
+s.status,
+s.created_at,
+s.published_at,
+(
+  s.status <> 'published'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM author_reviewer_bids b
+    WHERE b.submission_id = s.id
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM author_reviewer_contracts c
+    WHERE c.submission_id = s.id
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM author_reviewer_blacklist bl
+    WHERE bl.submission_id = s.id
+  )
+) AS can_delete
+         FROM submissions s
+         JOIN authors a ON a.id = s.author_id
+         WHERE a.wallet = ?
+         ORDER BY s.created_at DESC, s.id DESC`,
+        [wallet]
+      );
+      return res.json({
+        ok: true,
+        submissions: rows,
+      });
+    } catch (err) {
+      console.error("[author/submissions/list] error", err);
+      return res.status(500).json({
+        ok: false,
+        error: "server_error",
+      });
+    }
+  });
+
+  // POST /api/author/submissions/delete/challenge
+  router.post("/delete/challenge", async (req, res) => {
+    try {
+      const submissionId = Number(req.body?.submissionId);
+      const wallet = String(req.body?.wallet || "").toLowerCase().trim();
+
+      if (!Number.isSafeInteger(submissionId) || submissionId <= 0 ||
+          !/^0x[a-f0-9]{40}$/.test(wallet)) {
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_request",
+        });
+      }
+
+      const rows = await q(
+        `SELECT s.id, s.author_id, a.wallet
+         FROM submissions s
+         JOIN authors a ON a.id = s.author_id
+         WHERE s.id = ? AND LOWER(a.wallet) = ?
+         LIMIT 1`,
+        [submissionId, wallet]
+      );
+
+      if (!rows.length) {
+        return res.status(404).json({
+          ok: false,
+          error: "submission_not_found",
+        });
+      }
+
+      const nonce = crypto.randomBytes(32).toString("hex");
+      const expiresAt = Date.now() + 5 * 60 * 1000;
+
+      const message =
+        `Alexandria Review — Delete Submission\n` +
+        `Submission ID: ${submissionId}\n` +
+        `Wallet: ${wallet}\n` +
+        `Nonce: ${nonce}\n` +
+        `Purpose: Authorize deletion of this submission`;
+
+      req.session.authorDeleteChallenge = {
+        submissionId,
+        authorId: rows[0].author_id,
+        wallet,
+        message,
+        expiresAt,
+      };
+
+      req.session.authorDeleteVerified = null;
+
+      return res.json({
+        ok: true,
+        message,
+        expiresAt,
+      });
+    } catch (err) {
+      console.error("[author/delete/challenge] error:", err);
+      return res.status(500).json({
+        ok: false,
+        error: "server_error",
+      });
+    }
+  });
+
+  // POST /api/author/submissions/delete/verify
+  router.post("/delete/verify", async (req, res) => {
+    try {
+      const challenge = req.session?.authorDeleteChallenge;
+      const signature = req.body?.signature;
+
+      // Consume the challenge and invalidate previous authorization.
+      req.session.authorDeleteChallenge = null;
+      req.session.authorDeleteVerified = null;
+
+      if (!challenge || Date.now() > challenge.expiresAt) {
+        return res.status(403).json({
+          ok: false,
+          error: "challenge_missing_or_expired",
+        });
+      }
+
+      if (typeof signature !== "string") {
+        return res.status(400).json({
+          ok: false,
+          error: "missing_signature",
+        });
+      }
+
+      const recoveredWallet = verifyMessage(
+        challenge.message,
+        signature
+      ).toLowerCase();
+
+      // Verify against the current registered author wallet.
+      const rows = await q(
+        `SELECT id, wallet
+         FROM authors
+         WHERE id = ?
+         LIMIT 1`,
+        [challenge.authorId]
+      );
+
+      if (
+        !rows.length ||
+        recoveredWallet !== String(rows[0].wallet).toLowerCase() ||
+        recoveredWallet !== challenge.wallet
+      ) {
+        return res.status(403).json({
+          ok: false,
+          error: "wallet_verification_failed",
+        });
+      }
+
+      // Create a database-backed, single-use deletion authorization.
+      const token = crypto.randomBytes(32).toString("hex");
+      const tokenHash = crypto
+        .createHash("sha256")
+        .update(token)
+        .digest("hex");
+
+      const expiresAt = Date.now() + 5 * 60 * 1000;
+
+      await q(
+        `INSERT INTO author_submission_delete_authorizations
+           (token_hash, submission_id, author_id, expires_at)
+         VALUES (?, ?, ?, FROM_UNIXTIME(?))`,
+        [
+          tokenHash,
+          challenge.submissionId,
+          challenge.authorId,
+          Math.floor(expiresAt / 1000),
+        ]
+      );
+
+      req.session.authorDeleteVerified = {
+        submissionId: challenge.submissionId,
+        authorId: challenge.authorId,
+        wallet: recoveredWallet,
+        token,
+        expiresAt,
+      };
+
+      return res.json({
+        ok: true,
+        verified: true,
+      });
+    } catch (err) {
+      console.error("[author/delete/verify] error:", err);
+      return res.status(400).json({
+        ok: false,
+        error: "invalid_signature",
+      });
+    }
+  });
+
+  // DELETE /api/author/submissions/:id
+  router.delete("/:id", async (req, res) => {
+    const submissionId = Number(req.params.id);
+    const verified = req.session?.authorDeleteVerified;
+
+    // Consume authorization immediately: one deletion attempt per signature.
+    req.session.authorDeleteVerified = null;
+
+    if (!Number.isSafeInteger(submissionId) || submissionId <= 0) {
+      return res.status(400).json({
+        ok: false,
+        error: "invalid_submission_id",
+      });
+    }
+
+    if (
+      !verified ||
+      typeof verified.token !== "string" ||
+      !/^[a-f0-9]{64}$/.test(verified.token) ||
+      Number(verified.submissionId) !== submissionId ||
+      Date.now() > verified.expiresAt
+    ) {
+      return res.status(403).json({
+        ok: false,
+        error: "wallet_verification_required",
+      });
+    }
+
+    let conn;
+
+    try {
+      conn = await db.promise().getConnection();
+      await conn.beginTransaction();
+      // Atomically consume the single-use wallet authorization.
+      const tokenHash = crypto
+        .createHash("sha256")
+        .update(verified.token)
+        .digest("hex");
+
+      const [authorization] = await conn.query(
+        `UPDATE author_submission_delete_authorizations
+         SET consumed_at = NOW()
+         WHERE token_hash = ?
+           AND submission_id = ?
+           AND author_id = ?
+           AND consumed_at IS NULL
+           AND expires_at > NOW()`,
+        [tokenHash, submissionId, verified.authorId]
+      );
+
+      if (authorization.affectedRows !== 1) {
+        await conn.rollback();
+        return res.status(403).json({
+          ok: false,
+          error: "delete_authorization_invalid_or_used",
+        });
+      }
+
+
+      // Lock the submission and verify its current registered owner.
+      const [rows] = await conn.query(
+        `SELECT s.id, s.status, s.author_id, a.wallet
+         FROM submissions s
+         JOIN authors a ON a.id = s.author_id
+         WHERE s.id = ?
+         FOR UPDATE`,
+        [submissionId]
+      );
+
+      if (
+        rows.length !== 1 ||
+        Number(rows[0].author_id) !== Number(verified.authorId) ||
+        String(rows[0].wallet).toLowerCase() !== verified.wallet
+      ) {
+        await conn.commit();
+        return res.status(403).json({
+          ok: false,
+          error: "submission_ownership_failed",
+        });
+      }
+
+      if (rows[0].status === "published") {
+        await conn.commit();
+        return res.status(409).json({
+          ok: false,
+          error: "published_submission",
+        });
+      }
+
+      // Check every dependent table before deleting the submission.
+      // Lock dependent records and check current database state.
+      const dependencyTables = [
+        "author_reviewer_bids",
+        "author_reviewer_contracts",
+        "author_reviewer_blacklist",
+      ];
+
+      for (const table of dependencyTables) {
+        const [related] = await conn.query(
+          `SELECT submission_id
+           FROM ${table}
+           WHERE submission_id = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [submissionId]
+        );
+
+        if (related.length > 0) {
+          await conn.commit();
+          return res.status(409).json({
+            ok: false,
+            error: "submission_has_review_history",
+          });
+        }
+      }
+      const [result] = await conn.query(
+        `DELETE FROM submissions
+         WHERE id = ? AND author_id = ? AND status <> 'published'`,
+        [submissionId, verified.authorId]
+      );
+
+      if (result.affectedRows !== 1) {
+        await conn.commit();
+        return res.status(409).json({
+          ok: false,
+          error: "deletion_conditions_changed",
+        });
+      }
+
+      await conn.commit();
+
+      // Remove the manuscript files after successful database deletion.
+      const submissionDir = path.join(
+        UPLOAD_ROOT,
+        "authors",
+        String(verified.authorId),
+        "submissions",
+        String(submissionId)
+      );
+
+      try {
+        await fs.promises.rm(submissionDir, {
+          recursive: true,
+          force: true,
+        });
+        console.log("[author/delete] files removed:", submissionDir);
+      } catch (fileErr) {
+        console.error(
+          "[author/delete] DATABASE DELETED BUT FILE CLEANUP FAILED:",
+          submissionDir,
+          fileErr
+        );
+      }
+
+      return res.json({
+        ok: true,
+        deletedSubmissionId: submissionId,
+      });
+    } catch (err) {
+      if (conn) {
+        try {
+          await conn.rollback();
+        } catch (rollbackErr) {
+          console.error("[author/delete] rollback error:", rollbackErr);
+        }
+      }
+
+      console.error("[author/delete] error:", err);
+
+      return res.status(500).json({
+        ok: false,
+        error: "server_error",
+      });
+    } finally {
+      if (conn) conn.release();
+    }
   });
 
   router.post(
@@ -141,15 +534,23 @@ export default function authorSubmissionsRouter(db, deps = {}) {
         }
 
         // One submission per author for now
-        const existing = await q(
-          `SELECT id FROM submissions WHERE author_id = ? LIMIT 1`,
-          [author.id]
-        );
-       if (existing.length) {
-         return res.status(409).json({
-           ok: false,
-           error: "submission_already_exists",
-         });
+        // Allow one active submission per author.
+        // A submission is inactive only when its contract is fulfilled.
+        // Allow one active submission per author.
+// Published submissions do not count as active.
+const existing = await q(
+  `SELECT id
+   FROM submissions
+   WHERE author_id = ?
+     AND status <> 'published'
+   LIMIT 1`,
+  [author.id]
+);
+        if (existing.length) {
+          return res.status(409).json({
+            ok: false,
+            error: "submission_already_exists",
+          });
         }
 
         console.log("[UPLOAD] step 4: insert submission row");
@@ -174,9 +575,9 @@ export default function authorSubmissionsRouter(db, deps = {}) {
         const submissionId = ins.insertId;
 
         console.log("[UPLOAD] step 5: writing files to disk");
-        const authorDir = path.join(UPLOAD_ROOT, "authors", String(author.id));
 
-        const subDir = path.join(authorDir, "submission");
+        const authorDir = path.join(UPLOAD_ROOT, "authors", String(author.id));
+        const subDir = path.join(authorDir, "submissions", String(submissionId));
         ensureDir(subDir);
 
         const paperPath = path.join(subDir, "submission.pdf");
@@ -418,9 +819,7 @@ router.post(  "/revisions/upload",  upload.fields([
 
       const revisionNumber = Number(latestEvents[0].revision_number || c.current_revision || 0);
 
-      const authorDir = path.join(UPLOAD_ROOT, "authors", String(author.id));
-
-      const subDir = path.join(authorDir, "submission");
+      const subDir = path.dirname(absUploadPath(c.paper_storage_path));
       ensureDir(subDir);
 
       const updates = [];

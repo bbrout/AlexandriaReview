@@ -128,7 +128,7 @@ async function loadMarketSummary() {
   try {
     // 1) Get summary (this may also clear a matching ask/bid pair)
     const res = await apiJson(
-      `/api/market/journal/${journalId}/summary`,
+      `/api/journals/${journalId}/market/view`,
       {
         method: "GET",
         credentials: "include",
@@ -547,26 +547,27 @@ async function handleSaveAsk() {
 
           {summary && (() => {
             // Normalise what we got back from the API into clean numbers or null
-            const rawLowest =
-              typeof summary.lowestAsk === "number"
-                ? summary.lowestAsk
-                : summary.lowestAskPercent != null
-                ? Number(summary.lowestAskPercent)
-                : null;
+const rawLowest =
+  summary.lowestAskPct != null
+    ? Number(summary.lowestAskPct)
+    : null;
 
-            const rawHighest =
-              typeof summary.highestBid === "number"
-                ? summary.highestBid
-                : summary.highestBidPercent != null
-                ? Number(summary.highestBidPercent)
-                : null;
+const rawHighest =
+  summary.highestBidPct != null
+    ? Number(summary.highestBidPct)
+    : null;
 
-            const lowestAskDisplay =
-              Number.isFinite(rawLowest) ? rawLowest.toFixed(2) : null;
-            const highestBidDisplay =
-              Number.isFinite(rawHighest) ? rawHighest.toFixed(2) : null;
+const lowestAskDisplay =
+  rawLowest !== null && Number.isFinite(rawLowest)
+    ? rawLowest.toFixed(2)
+    : null;
 
-            const journalInMoney = !!summary.journalInMoney;
+const highestBidDisplay =
+  rawHighest !== null && Number.isFinite(rawHighest)
+    ? rawHighest.toFixed(2)
+    : null;
+
+const journalInMoney = !!summary.actorInTheMoney;
 
             return (
               <div className="mt-4 border rounded-lg p-4 bg-slate-50 space-y-2">

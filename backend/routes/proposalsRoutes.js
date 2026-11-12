@@ -1,6 +1,7 @@
 // backend/routes/proposalsRoutes.js
 import express from "express";
 import crypto from "crypto";
+import { ensureContractFromBlacklist as ensureContractTransactional } from "../lib/reviewerJournalContracts.js";
 
 export default function proposalsRouter(db, deps = {}) {
   const router = express.Router();
@@ -228,70 +229,50 @@ async function loadLatestJournalTerms(q, journalId) {
   // Ensure there is a contract row when a proposal becomes ACTIVE
 async function ensureContractFromBlacklist(blacklistId) {
   // Look up the proposal row
+  // Load only a current, accepted reviewer-journal proposal.
   const rows = await q(
-    `
-    SELECT reviewer_id, journal_id, agreed_percent
-    FROM reviewer_journal_blacklist
-    WHERE id = ?
-    LIMIT 1
-    `,
+    `SELECT reviewer_id, journal_id, agreed_percent
+     FROM reviewer_journal_blacklist
+     WHERE id = ?
+       AND status = 'active'
+       AND released_at IS NULL
+     LIMIT 1`,
     [blacklistId]
   );
+
   if (!rows.length) return;
 
   const bl = rows[0];
 
-  // See if we already have a contract for this blacklist entry
-  const existing = await q(
-    `
-    SELECT id, contract_status
-    FROM reviewer_journal_contracts
-    WHERE reviewer_id = ?
-      AND journal_id = ?
-      AND contract_status = 'active'
-    LIMIT 1
-    `,
-    [b.reviewer_id, b.selected_journal_id]
+  // One contract per proposal, including across renegotiations.
+  // The unique index prevents duplicate creation.
+  await q(
+    `INSERT INTO reviewer_journal_contracts
+       (reviewer_id, journal_id, agreed_percent,
+        contract_status, created_from_blacklist_id)
+     VALUES (?, ?, ?, 'active', ?)
+     ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
+    [bl.reviewer_id, bl.journal_id, bl.agreed_percent, blacklistId]
   );
 
-  let contractId = null;
+  const existing = await q(
+    `SELECT id, contract_status
+     FROM reviewer_journal_contracts
+     WHERE created_from_blacklist_id = ?
+     LIMIT 1`,
+    [blacklistId]
+  );
 
-  if (existing.length) {
-    contractId = existing[0].id;
-
-    // If it exists but is not active, re-activate it
-    if (existing[0].contract_status !== "active") {
-      await q(
-        `
-        UPDATE reviewer_journal_contracts
-        SET contract_status = 'active',
-            ended_at = NULL,
-            updated_at = NOW()
-        WHERE id = ?
-        `,
-        [contractId]
-      );
-    }
-  } else {
-    // First time this pair becomes active: insert a new contract
-    const result = await q(
-      `
-      INSERT INTO reviewer_journal_contracts (
-        reviewer_id,
-        journal_id,
-        agreed_percent,
-        contract_status,
-        created_at,
-        updated_at
-      )
-      VALUES (?, ?, ?, 'active', ?, NOW(), NOW())
-      `,
-      [bl.reviewer_id, bl.journal_id, bl.agreed_percent, blacklistId]
-    );
-
-    // mysql2 callback-style returns an OkPacket here
-    contractId = result?.insertId || null;
+  if (!existing.length) {
+    throw new Error("Contract creation failed");
   }
+
+  // Never reactivate a previously terminated contract.
+  if (existing[0].contract_status !== "active") {
+    throw new Error("Proposal contract is no longer active");
+  }
+
+  const contractId = existing[0].id;
 
   // Now compute + persist categories_json (this is the important missing piece)
   if (!contractId) return;
@@ -811,7 +792,11 @@ if (c.reviewer_email) {
       `
       SELECT id, status
       FROM reviewer_journal_blacklist
-      WHERE reviewer_accept_token = ? OR reviewer_reject_token = ?
+      WHERE released_at IS NULL
+        AND (
+          reviewer_accept_token = ?
+        OR reviewer_reject_token = ?
+      )
       LIMIT 1
     `,
       [token, token]
@@ -944,7 +929,11 @@ if (c.reviewer_email) {
       `
       SELECT id, status
       FROM reviewer_journal_blacklist
-      WHERE journal_accept_token = ? OR journal_reject_token = ?
+      WHERE released_at IS NULL
+        AND (
+         journal_accept_token = ?
+         OR journal_reject_token = ?
+        )
       LIMIT 1
     `,
       [token, token]

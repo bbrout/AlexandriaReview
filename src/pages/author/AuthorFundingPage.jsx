@@ -197,6 +197,54 @@ export default function AuthorFundingPage() {
     })();
   }, []);
 
+  const recoverDeposit = async () => {
+    if (!wallet) return;
+
+    const key = `alexandria_pending_deposit_${wallet.toLowerCase()}`;
+    const txHash = localStorage.getItem(key);
+
+    if (!txHash) {
+      alert("No pending deposit found for this wallet.");
+      return;
+    }
+
+    try {
+      setBusy(true);
+      setBusyMsg("Reconciling confirmed blockchain deposit…");
+
+      const response = await api("/api/author/escrow/deposit-record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wallet,
+          tx_hash: txHash,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Deposit reconciliation failed.");
+      }
+
+      // Remove the recovery marker only after accounting confirms success.
+      localStorage.removeItem(key);
+
+      await refresh();
+      setSuccessMsg(
+        result.already_recorded
+          ? "Deposit was already recorded in the ledger."
+          : "Deposit recovered and recorded successfully."
+      );
+    } catch (err) {
+      console.error("Deposit recovery error:", err);
+      setStatusMsg(err.message || "Deposit recovery failed.");
+    } finally {
+      setBusy(false);
+      setBusyMsg("");
+    }
+  };
+
   const submitDeposit = async () => {
     try {
       const amount = depositAmount.trim();
@@ -207,6 +255,15 @@ export default function AuthorFundingPage() {
       updateTxWindow("Preparing deposit transaction…"); 
 
       const from = await ensureWalletReady();
+
+      // Preserve evidence of an unresolved deposit.
+      const pendingKey = `alexandria_pending_deposit_${from.toLowerCase()}`;
+      if (localStorage.getItem(pendingKey)) {
+        throw new Error(
+          "An earlier deposit awaits reconciliation. Use Recover Unrecorded Deposit before making another deposit."
+        );
+      }
+
       const terms = await loadTerms();
 
       const p = provider();
@@ -243,6 +300,10 @@ export default function AuthorFundingPage() {
       const receipt = await tx.wait();
       if (receipt.status !== 1) throw new Error("Deposit failed on-chain.");
 
+      // Preserve confirmed blockchain evidence until accounting succeeds.
+      const pendingDepositKey = `alexandria_pending_deposit_${from.toLowerCase()}`;
+      localStorage.setItem(pendingDepositKey, receipt.hash);
+
       const actualGasEth = formatEther(receipt.gasUsed * receipt.gasPrice);
 
       setBusyMsg("Recording deposit in escrow ledger…");
@@ -263,9 +324,12 @@ export default function AuthorFundingPage() {
       });
 
       const recordJson = await recordResp.json();
-      if (!recordResp.ok) {
+      if (!recordResp.ok || !recordJson.success) {
         throw new Error(recordJson.message || "Deposit succeeded, but ledger recording failed.");
       }
+
+      // Accounting succeeded; the pending recovery marker is no longer needed.
+      localStorage.removeItem(pendingDepositKey);
 
       setDepositAmount("");
       await refresh();
@@ -281,6 +345,50 @@ export default function AuthorFundingPage() {
     }
   };
 
+  const recoverWithdrawal = async () => {
+    if (!wallet) return;
+
+    const key = `alexandria_pending_withdrawal_${wallet.toLowerCase()}`;
+    const txHash = localStorage.getItem(key);
+
+    if (!txHash) {
+      setStatusMsg("No pending withdrawal found for this wallet.");
+      return;
+    }
+
+    try {
+      setBusy(true);
+      setBusyMsg("Reconciling confirmed blockchain withdrawal…");
+
+      const response = await api("/api/author/escrow/withdraw", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wallet, tx_hash: txHash }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Withdrawal recovery failed.");
+      }
+
+      localStorage.removeItem(key);
+      await refresh();
+
+      setSuccessMsg(
+        result.already_recorded
+          ? "Withdrawal was already recorded in the ledger."
+          : "Withdrawal recovered and recorded successfully."
+      );
+    } catch (err) {
+      console.error("Withdrawal recovery error:", err);
+      setStatusMsg(err.message || "Withdrawal recovery failed.");
+    } finally {
+      setBusy(false);
+      setBusyMsg("");
+    }
+  };
+
   const submitWithdraw = async () => {
     try {
       const amount = withdrawAmount.trim();
@@ -291,6 +399,17 @@ export default function AuthorFundingPage() {
       updateTxWindow("Preparing withdrawal transaction…");
 
       const from = await ensureWalletReady();
+
+      // Do not overwrite an unresolved withdrawal transaction hash.
+      const pendingKey =
+        `alexandria_pending_withdrawal_${from.toLowerCase()}`;
+
+      if (localStorage.getItem(pendingKey)) {
+        throw new Error(
+          "An earlier withdrawal awaits reconciliation. Recover that withdrawal before making another."
+        );
+      }
+
       const terms = await loadTerms();
 
       const p = provider();
@@ -331,6 +450,11 @@ export default function AuthorFundingPage() {
       const receipt = await tx.wait();
       if (receipt.status !== 1) throw new Error("Withdrawal failed on-chain.");
 
+      // Preserve confirmed transaction evidence until ledger recording succeeds.
+      const pendingWithdrawalKey =
+        `alexandria_pending_withdrawal_${from.toLowerCase()}`;
+      localStorage.setItem(pendingWithdrawalKey, receipt.hash);
+
       const actualGasEth = formatEther(receipt.gasUsed * receipt.gasPrice);
 
       setBusyMsg("Recording withdrawal in escrow ledger…");
@@ -354,6 +478,11 @@ export default function AuthorFundingPage() {
         throw new Error(recordJson.message || "Withdrawal succeeded, but ledger recording failed.");
       }
 
+      if (!recordJson.success) {
+        throw new Error(recordJson.message || "Withdrawal ledger recording failed.");
+      }
+
+      localStorage.removeItem(pendingWithdrawalKey);
       setWithdrawAmount("");
       await refresh();
 
@@ -417,6 +546,60 @@ export default function AuthorFundingPage() {
           busy={busy}
         />
       </div>
+
+      {wallet && localStorage.getItem(
+        `alexandria_pending_deposit_${wallet.toLowerCase()}`
+      ) && (
+        <div className="max-w-2xl mx-auto mb-6 p-4 border border-amber-400 bg-amber-50 rounded-lg">
+          <p className="font-semibold text-amber-900 mb-2">
+            Deposit awaiting reconciliation
+          </p>
+          <p className="text-sm text-amber-900 mb-3">
+            Your Ethereum deposit may have succeeded, but Alexandria Review
+            has not yet recorded it in your account. This can happen if
+            your internet connection was interrupted.
+          </p>
+          <p className="text-sm text-amber-900 mb-3">
+            Recovery verifies the existing blockchain transaction and
+            updates your account. No additional Ethereum will be transferred.
+          </p>
+          <button
+            type="button"
+            onClick={recoverDeposit}
+            disabled={busy}
+            className="py-2 px-4 bg-blue-700 hover:bg-blue-800 text-white rounded-lg disabled:opacity-50"
+          >
+            Recover Deposit
+          </button>
+        </div>
+      )}
+
+      {wallet && localStorage.getItem(
+        `alexandria_pending_withdrawal_${wallet.toLowerCase()}`
+      ) && (
+        <div className="max-w-2xl mx-auto mb-6 p-4 border border-amber-400 bg-amber-50 rounded-lg">
+          <p className="font-semibold text-amber-900 mb-2">
+            Withdrawal awaiting reconciliation
+          </p>
+          <p className="text-sm text-amber-900 mb-3">
+            Your Ethereum withdrawal may have succeeded, but Alexandria Review
+            has not yet recorded it in your account. This can happen if
+            your internet connection was interrupted.
+          </p>
+          <p className="text-sm text-amber-900 mb-3">
+            Recovery verifies the existing blockchain transaction and updates
+            your account. No additional Ethereum will be withdrawn.
+          </p>
+          <button
+            type="button"
+            onClick={recoverWithdrawal}
+            disabled={busy}
+            className="py-2 px-4 bg-blue-700 hover:bg-blue-800 text-white rounded-lg disabled:opacity-50"
+          >
+            Recover Withdrawal
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap justify-center gap-3 mb-6">
         <button onClick={() => navigate("/")} disabled={busy} className="py-2 px-4 bg-blue-600 text-white rounded-lg">

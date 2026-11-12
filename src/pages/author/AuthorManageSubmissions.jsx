@@ -17,6 +17,11 @@ export default function AuthorManageSubmissions() {
     date_registered: null,
   });
   const [guardFailed, setGuardFailed] = useState(false);
+  const [submissions, setSubmissions] = useState([]);
+  const [submissionsError, setSubmissionsError] = useState(null);
+  const [deleteCandidate, setDeleteCandidate] = useState(null);
+  const [deleteVerifying, setDeleteVerifying] = useState(false);
+  const [deleteVerified, setDeleteVerified] = useState(false);
 
   const fatal = (msg) => {
     setStatusMsg(msg);
@@ -67,6 +72,33 @@ export default function AuthorManageSubmissions() {
           fatal("ORCID mismatch detected between local and database.");
           return;
         }
+        // Retrieve this author's submissions
+        try {
+          const resp = await api(
+            `/api/author/submissions/list?wallet=${encodeURIComponent(w)}`
+          );
+
+          if (!resp.ok) {
+             throw new Error(`HTTP ${resp.status}`);
+          } 
+
+          const result = await resp.json();
+
+          if (!result.ok) {
+              throw new Error("Submission retrieval failed");
+          }
+
+          if (!cancelled) {
+            setSubmissions(result.submissions || []);
+            setSubmissionsError(null);
+          }
+        } catch (err) {
+          console.error("Unable to load submissions:", err);
+
+          if (!cancelled) {
+            setSubmissionsError("Unable to retrieve your submissions.");
+          }
+        }
 
         if (!cancelled) {
           setDb({
@@ -87,6 +119,119 @@ export default function AuthorManageSubmissions() {
     };
   }, []);
 
+const verifyDeletionWallet = async () => {
+  if (!deleteCandidate || deleteVerifying) return;
+
+  setDeleteVerifying(true);
+  setDeleteVerified(false);
+
+  try {
+    if (!window.ethereum?.request) {
+      throw new Error("MetaMask is not available.");
+    }
+
+    const accounts = await window.ethereum.request({
+      method: "eth_requestAccounts",
+    });
+
+    const connectedWallet = String(accounts?.[0] || "").toLowerCase();
+
+    if (connectedWallet !== wallet) {
+      throw new Error(
+        "The connected MetaMask wallet does not match your registered author wallet."
+      );
+    }
+
+    // Request a challenge tied to this particular submission.
+    const challengeResponse = await api(
+      "/api/author/submissions/delete/challenge",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          submissionId: deleteCandidate.id,
+          wallet,
+        }),
+      }
+    );
+
+    const challenge = await challengeResponse.json();
+
+    if (!challengeResponse.ok || !challenge.message) {
+      throw new Error(challenge.error || "Unable to obtain deletion challenge.");
+    }
+
+    // MetaMask asks the author to sign the challenge message.
+    const signature = await window.ethereum.request({
+      method: "personal_sign",
+      params: [challenge.message, connectedWallet],
+    });
+
+    // Verify the signature on the backend.
+    const verifyResponse = await api(
+      "/api/author/submissions/delete/verify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signature }),
+      }
+    );
+
+    const result = await verifyResponse.json();
+
+    if (!verifyResponse.ok || !result.verified) {
+      throw new Error(result.error || "Wallet verification failed.");
+    }
+
+    setDeleteVerified(true);
+    alert("MetaMask verification successful. No submission was deleted.");
+  } catch (err) {
+    console.error("Deletion wallet verification failed:", err);
+    alert(err.message || "MetaMask verification failed.");
+  } finally {
+    setDeleteVerifying(false);
+  }
+};
+const executeDeletion = async () => {
+  if (!deleteCandidate || !deleteVerified || deleteVerifying) return;
+
+  const id = deleteCandidate.id;
+  const filename = deleteCandidate.paper_original_name || `Submission ${id}`;
+
+  if (!window.confirm(`Permanently remove submission ${id}: ${filename}?`)) {
+    return;
+  }
+
+  setDeleteVerifying(true);
+
+  try {
+    const response = await api(
+      `/api/author/submissions/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok || !result.ok) {
+      throw new Error(result.error || "Deletion failed.");
+    }
+
+    setSubmissions((previous) =>
+      previous.filter((submission) => Number(submission.id) !== Number(id))
+    );
+
+    setDeleteCandidate(null);
+    setDeleteVerified(false);
+
+    alert(`Submission ${id} has been deleted.`);
+  } catch (err) {
+    console.error("Submission deletion failed:", err);
+    setDeleteVerified(false);
+    alert(`Deletion failed: ${err.message}. Please verify with MetaMask again.`);
+  } finally {
+    setDeleteVerifying(false);
+  }
+};
   const isReady =
     !loading &&
     wallet &&
@@ -124,7 +269,27 @@ export default function AuthorManageSubmissions() {
 
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
-                onClick={() => navigate("/author/submission-upload")}
+                onClick={() => {
+  if (submissionsError) {
+    alert("Unable to verify your submissions. Please try again later.");
+    return;
+  }
+
+  const active = submissions.find(
+    (s) => s.status !== "published"
+  );
+
+  if (active) {
+    alert(
+      `You already have an active submission: ${
+        active.paper_original_name || `Submission ${active.id}`
+      }.\n\nYou must complete or delete this submission before uploading another manuscript.`
+    );
+    return;
+  }
+
+  navigate("/author/submission-upload");
+}}
                 className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
               >
                 Upload Submission
@@ -154,8 +319,130 @@ export default function AuthorManageSubmissions() {
                 Main Menu
               </button>
             </div>
+
+{/* Author submissions */}
+<div className="rounded-xl border bg-white p-4 shadow-sm mb-6">
+  <h2 className="text-xl font-semibold mb-4">
+    Your Submissions
+  </h2>
+
+  {submissionsError && (
+    <p className="text-red-600 mb-3">{submissionsError}</p>
+  )}
+
+  {!submissionsError && submissions.length === 0 && (
+    <p className="text-gray-600">
+      No submissions found.
+    </p>
+  )}
+
+  {submissions.length > 0 && (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm text-left">
+        <thead className="border-b bg-gray-50">
+          <tr>
+            <th className="p-2">Manuscript</th>
+            <th className="p-2">Status</th>
+            <th className="p-2">Date</th>
+            <th className="p-2">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {submissions.map((s) => (
+            <tr key={s.id} className="border-b">
+              <td className="p-2">
+                {s.paper_original_name || `Submission ${s.id}`}
+              </td>
+              <td className="p-2 capitalize">
+                {s.status?.replaceAll("_", " ")}
+              </td>
+              <td className="p-2">
+                {s.status === "published" && s.published_at
+                  ? s.published_at.slice(0, 10)
+                  : s.created_at
+                    ? new Date(s.created_at).toLocaleDateString()
+                    : "—"}
+              </td>
+<td className="p-2">
+  {Boolean(Number(s.can_delete)) && (
+<button
+  type="button"
+  onClick={() => setDeleteCandidate(s)}
+  className="px-3 py-1 rounded bg-red-600 hover:bg-red-700 text-white"
+>
+  Delete
+</button>
+  )}
+</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+</div>
+
           </>
         ) : null}
+
+{deleteCandidate && (
+  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 px-4">
+    <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+      <h2 className="text-lg font-bold mb-3">
+        Delete Submission?
+      </h2>
+
+      <p className="text-sm text-gray-700 mb-4">
+        You are requesting deletion of:
+      </p>
+
+      <p className="font-semibold break-all mb-4">
+        {deleteCandidate.paper_original_name ||
+          `Submission ${deleteCandidate.id}`}
+      </p>
+
+      <p className="text-sm text-gray-700 mb-6">
+        Deletion requires verification with your MetaMask wallet.
+        The manuscript file will be preserved.
+      </p>
+
+      <div className="flex justify-end gap-3">
+        <button
+          type="button"
+          onClick={() => { setDeleteCandidate(null); setDeleteVerified(false); }}
+          className="px-4 py-2 rounded bg-gray-200 hover:bg-gray-300"
+        >
+          Cancel
+        </button>
+<button
+  type="button"
+  onClick={verifyDeletionWallet}
+  disabled={deleteVerifying || deleteVerified}
+  className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
+>
+  {deleteVerifying
+    ? "Verifying..."
+    : deleteVerified
+      ? "Wallet Verified"
+      : "Verify with MetaMask"}
+</button>
+
+{deleteVerified && (
+  <button
+    type="button"
+    onClick={executeDeletion}
+    disabled={deleteVerifying}
+    className="px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+  >
+    Delete Submission
+  </button>
+)}
+
+
+      </div>
+    </div>
+  </div>
+)}
 
         {/* Debug block */}
         {DEBUG && (

@@ -2305,6 +2305,26 @@ if (actuallyPublished) {
 
   const settlement = await settlePublishedContract(contractId);
 
+  if (!settlement.ok) {
+    throw new Error(
+      `publication_settlement_failed: ${JSON.stringify(settlement)}`
+    );
+  }
+
+  await q(
+    `UPDATE submissions
+     SET status = 'published',
+         published_at = ?
+     WHERE id = ?`,
+    [
+      new Date(publishJson.datePublished)
+        .toISOString()
+        .slice(0, 19)
+        .replace("T", " "),
+      c.submission_id
+    ]
+  );
+
   steps.push({
     step: "calculatePublishedContractSettlement",
     status: 200,

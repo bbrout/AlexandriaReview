@@ -1,8 +1,10 @@
 // backend/routes/reviewerRoutes.js
 import express from "express";
 import crypto from "crypto";
+import { verifyMessage } from "ethers";
 import fetch from "node-fetch"; // Node ≤18; for Node 18+ you can use global fetch
 import { clearSegmentForCodes } from "../lib/marketCore.js";
+import { subjectsCompatible } from "../lib/subjectCompatibility.js";
 import { runAuthorReviewerMarketMaker } from "../lib/authorReviewerMarketCore.js";
 
 const isEth = (w) => /^0x[0-9a-fA-F]{40}$/.test(String(w || "").trim());
@@ -44,53 +46,6 @@ export default function reviewerRouter(db, deps = {}) {
       db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)))
     );
 
-  // ---- Market helpers: subject compatibility (class/division/sections) ----
-
-  const normStr = (v) => {
-    if (v === null || v === undefined) return null;
-    const s = String(v).trim();
-    return s === "" ? null : s;
-  };
-
-  const extractSections = (row) => {
-    const raw = [
-      row.section_code1,
-      row.section_code2,
-      row.section_code3,
-      row.section_code4,
-      row.section_code5,
-    ];
-    const set = new Set();
-    for (const v of raw) {
-      const s = normStr(v);
-      if (s) set.add(s);
-    }
-    return set;
-  };
-
-  const subjectsCompatible = (a, b) => {
-    const classA = normStr(a.class_code);
-    const classB = normStr(b.class_code);
-    if (!classA || !classB) return false;
-    if (classA !== classB) return false;
-
-    const divA = normStr(a.division_code);
-    const divB = normStr(b.division_code);
-
-    // Symmetric division rule
-    if (divA && divB && divA !== divB) return false;
-
-    const secA = extractSections(a);
-    const secB = extractSections(b);
-
-    if (secA.size === 0 && secB.size === 0) return true;
-    if (secA.size === 0 || secB.size === 0) return true;
-
-    for (const s of secA) {
-      if (secB.has(s)) return true;
-    }
-    return false;
-  };
 
   // Require a logged-in reviewer; we expect reviewerId in the session
   function requireReviewer(req, res, next) {
@@ -121,7 +76,9 @@ async function loadProposalForReviewer(proposalId, reviewerId) {
       created_at,
       proposal_expires_at
     FROM reviewer_journal_blacklist
-    WHERE id = ? AND reviewer_id = ?
+    WHERE id = ?
+      AND reviewer_id = ?
+      AND released_at IS NULL
     LIMIT 1
     `,
     [proposalId, reviewerId]
@@ -596,6 +553,24 @@ const [result] = await db.promise().query(
           .json({ ok: false, error: "Invalid reviewerId parameter" });
       }
 
+      // Determine whether reviewer terms must be read-only.
+      const [marketRows] = await db.promise().query(
+        `SELECT
+           EXISTS (
+             SELECT 1 FROM reviewer_market_bids
+             WHERE reviewer_id = ?
+           ) AS journal_bid,
+           EXISTS (
+             SELECT 1 FROM reviewer_author_asks
+             WHERE reviewer_id = ?
+           ) AS author_ask`,
+        [reviewerId, reviewerId]
+      );
+
+      const termsReadOnly = Boolean(
+        marketRows[0].journal_bid || marketRows[0].author_ask
+      );
+
       const [rows] = await db
         .promise()
         .query(
@@ -610,10 +585,10 @@ const [result] = await db.promise().query(
         );
 
       if (!rows || !rows.length) {
-        return res.json({ ok: true, terms: null });
+        return res.json({ ok: true, terms: null, termsReadOnly });
       }
 
-      return res.json({ ok: true, terms: rows[0] });
+      return res.json({ ok: true, terms: rows[0], termsReadOnly });
     } catch (e) {
       console.error("GET /reviewer/terms/:reviewerId error", e);
       return res.status(500).json({ ok: false, error: "Server error" });
@@ -621,7 +596,7 @@ const [result] = await db.promise().query(
   });
 
   // --- POST /api/reviewer/terms ------------------------------------------
-  router.post("/reviewer/terms", async (req, res) => {
+  router.post("/reviewer/terms", requireReviewer, async (req, res) => {
     try {
       const {
         reviewer_id,
@@ -642,6 +617,13 @@ const [result] = await db.promise().query(
         return res.status(400).json({ ok: false, error: "Invalid reviewer_id" });
       }
 
+      if (reviewerId !== Number(req.reviewerId)) {
+        return res.status(403).json({
+          ok: false,
+          error: "reviewer_id_mismatch",
+        });
+      }
+
       // Ensure reviewer exists and has ORCID
       const [revRows] = await db
         .promise()
@@ -660,6 +642,29 @@ const [result] = await db.promise().query(
         return res
           .status(400)
           .json({ ok: false, error: "Reviewer has no ORCID ID" });
+      }
+
+      // Terms cannot change while the reviewer has an outstanding
+      // journal-market bid or author-market ask.
+      const [marketRows] = await db.promise().query(
+        `SELECT
+           EXISTS (
+             SELECT 1 FROM reviewer_market_bids
+             WHERE reviewer_id = ?
+           ) AS journal_bid,
+           EXISTS (
+             SELECT 1 FROM reviewer_author_asks
+             WHERE reviewer_id = ?
+           ) AS author_ask`,
+        [reviewerId, reviewerId]
+      );
+
+      if (marketRows[0].journal_bid || marketRows[0].author_ask) {
+        return res.status(409).json({
+          ok: false,
+          error: "outstanding_market_offer",
+          message: "Withdraw your outstanding market offers before changing reviewer terms.",
+        });
       }
 
       // Numeric parsing
@@ -1131,7 +1136,7 @@ const marketResult = await runAuthorReviewerMarketMaker(db, {
            FROM reviewer_journal_blacklist x
            WHERE x.reviewer_id = ?
              AND x.journal_id = a.journal_id
-         )`,
+             AND x.released_at IS NULL         )`,
         [reviewerId]
       );
 
@@ -1927,6 +1932,381 @@ for (const row of allAskRows) {
       return res.status(500).json({ ok: false, error: "server_error" });
     }
   });
+
+
+  // GET /api/reviewer/journal-contracts
+  // List contracts only when the reviewer has no active author contract.
+  router.get("/reviewer/journal-contracts", requireReviewer, async (req, res) => {
+    try {
+      const reviewerId = req.reviewerId;
+
+      // An outstanding author review blocks journal-contract management.
+      const outstanding = await q(
+        `SELECT id
+         FROM author_reviewer_contracts
+         WHERE reviewer_id = ?
+           AND contract_status = 'active'
+         LIMIT 1`,
+        [reviewerId]
+      );
+
+      if (outstanding.length) {
+        return res.status(409).json({
+          ok: false,
+          error: "outstanding_author_contract",
+          message:
+            "You have an outstanding author review. Complete it before managing journal contracts.",
+        });
+      }
+
+      const contracts = await q(
+        `SELECT
+           c.id AS contract_id,
+           c.journal_id,
+           j.name AS journal_name,
+           j.slug AS journal_slug,
+           c.agreed_percent,
+           c.categories_json,
+           c.started_at
+         FROM reviewer_journal_contracts c
+         JOIN journals j ON j.id = c.journal_id
+         WHERE c.reviewer_id = ?
+           AND c.contract_status = 'active'
+         ORDER BY j.name ASC, c.id ASC`,
+        [reviewerId]
+      );
+
+      return res.json({
+        ok: true,
+        contracts,
+      });
+    } catch (err) {
+      console.error("[reviewer] journal-contracts GET error:", err);
+      return res.status(500).json({
+        ok: false,
+        error: "server_error",
+      });
+    }
+  });
+
+
+  // POST /api/reviewer/journal-contracts/challenge
+  router.post(
+    "/reviewer/journal-contracts/challenge",
+    requireReviewer,
+    async (req, res) => {
+      try {
+        const reviewerId = req.reviewerId;
+
+        // Look up the wallet registered to this reviewer.
+        const rows = await q(
+          `SELECT wallet_address
+           FROM reviewers
+           WHERE id = ? AND is_active = 1
+           LIMIT 1`,
+          [reviewerId]
+        );
+
+        if (!rows.length || !isEth(rows[0].wallet_address)) {
+          return res.status(403).json({
+            ok: false,
+            error: "reviewer_not_active",
+          });
+        }
+
+        const wallet = normAddr(rows[0].wallet_address);
+        const nonce = crypto.randomBytes(32).toString("hex");
+        const expiresAt = Date.now() + 5 * 60 * 1000;
+
+        const message =
+          `Alexandria Review — Journal Contract Management\n` +
+          `Wallet: ${wallet}\n` +
+          `Nonce: ${nonce}\n` +
+          `Purpose: Verify wallet ownership for journal contract management`;
+
+        // Invalidate any previous verification and challenge.
+        req.session.journalContractsVerified = null;
+        req.session.journalContractsChallenge = {
+          reviewerId,
+          wallet,
+          message,
+          expiresAt,
+        };
+
+        return res.json({
+          ok: true,
+          message,
+          wallet,
+          expiresAt,
+        });
+      } catch (err) {
+        console.error("[reviewer] journal-contracts challenge error:", err);
+        return res.status(500).json({
+          ok: false,
+          error: "server_error",
+        });
+      }
+    }
+  );
+
+
+  // POST /api/reviewer/journal-contracts/verify
+  router.post(
+    "/reviewer/journal-contracts/verify",
+    requireReviewer,
+    async (req, res) => {
+      try {
+        const reviewerId = Number(req.reviewerId);
+        const challenge = req.session?.journalContractsChallenge;
+        const signature = req.body?.signature;
+
+        if (
+          !challenge ||
+          Number(challenge.reviewerId) !== reviewerId ||
+          Date.now() > challenge.expiresAt
+        ) {
+          return res.status(403).json({
+            ok: false,
+            error: "challenge_missing_or_expired",
+          });
+        }
+
+        // Consume the challenge, even if signature verification fails.
+        req.session.journalContractsChallenge = null;
+        req.session.journalContractsVerified = null;
+
+        if (typeof signature !== "string") {
+          return res.status(400).json({
+            ok: false,
+            error: "missing_signature",
+          });
+        }
+
+        const recoveredWallet = normAddr(
+          verifyMessage(challenge.message, signature)
+        );
+
+        // Recheck the registered wallet rather than trusting session data.
+        const rows = await q(
+          `SELECT wallet_address
+           FROM reviewers
+           WHERE id = ? AND is_active = 1
+           LIMIT 1`,
+          [reviewerId]
+        );
+
+        if (
+          !rows.length ||
+          recoveredWallet !== normAddr(rows[0].wallet_address) ||
+          recoveredWallet !== challenge.wallet
+        ) {
+          return res.status(403).json({
+            ok: false,
+            error: "wallet_verification_failed",
+          });
+        }
+
+        req.session.journalContractsVerified = {
+          reviewerId,
+          wallet: recoveredWallet,
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        };
+
+        return res.json({
+          ok: true,
+          verified: true,
+        });
+      } catch (err) {
+        console.error("[reviewer] wallet verification error:", err);
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_signature",
+        });
+      }
+    }
+  );
+
+  // POST /api/reviewer/journal-contracts/terminate
+  router.post(
+    "/reviewer/journal-contracts/terminate",
+    requireReviewer,
+    async (req, res) => {
+      const reviewerId = Number(req.reviewerId);
+      const contractId = Number(req.body?.contractId);
+      const verified = req.session?.journalContractsVerified;
+
+      if (!Number.isSafeInteger(contractId) || contractId <= 0) {
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_contract_id",
+        });
+      }
+
+      // Require recent proof of ownership of the registered wallet.
+      if (
+        !verified ||
+        Number(verified.reviewerId) !== reviewerId ||
+        Date.now() > verified.expiresAt
+      ) {
+        return res.status(403).json({
+          ok: false,
+          error: "wallet_verification_required",
+        });
+      }
+
+      let conn;
+
+      try {
+        conn = await dbp.getConnection();
+        await conn.beginTransaction();
+
+        // Lock the reviewer to serialize contract-management changes.
+        const [reviewers] = await conn.query(
+          `SELECT wallet_address
+           FROM reviewers
+           WHERE id = ? AND is_active = 1
+           FOR UPDATE`,
+          [reviewerId]
+        );
+
+        if (
+          reviewers.length !== 1 ||
+          !isEth(reviewers[0].wallet_address) ||
+          normAddr(reviewers[0].wallet_address) !== verified.wallet
+        ) {
+          await conn.rollback();
+          return res.status(403).json({
+            ok: false,
+            error: "wallet_verification_failed",
+          });
+        }
+
+        // An outstanding author review prohibits termination.
+        const [outstanding] = await conn.query(
+          `SELECT id
+           FROM author_reviewer_contracts
+           WHERE reviewer_id = ?
+             AND contract_status = 'active'
+           LIMIT 1
+           FOR UPDATE`,
+          [reviewerId]
+        );
+
+        if (outstanding.length) {
+          await conn.rollback();
+          return res.status(409).json({
+            ok: false,
+            error: "outstanding_author_contract",
+            message:
+              "You have an outstanding author review. Complete it before managing journal contracts.",
+          });
+        }
+
+        // Lock only the selected active journal contract.
+        const [contracts] = await conn.query(
+          `SELECT id, journal_id, created_from_blacklist_id
+           FROM reviewer_journal_contracts
+           WHERE id = ?
+             AND reviewer_id = ?
+             AND contract_status = 'active'
+           FOR UPDATE`,
+          [contractId, reviewerId]
+        );
+
+        if (contracts.length !== 1) {
+          await conn.rollback();
+          return res.status(404).json({
+            ok: false,
+            error: "active_contract_not_found",
+          });
+        }
+
+        const contract = contracts[0];
+
+        if (!contract.created_from_blacklist_id) {
+          await conn.rollback();
+          return res.status(409).json({
+            ok: false,
+            error: "missing_blacklist_reference",
+          });
+        }
+
+        // Release the original relationship without deleting its history.
+        const [release] = await conn.query(
+          `UPDATE reviewer_journal_blacklist
+           SET released_at = NOW(),
+               status_reason = 'journal_contract_terminated',
+               reviewer_accept_token = NULL,
+               reviewer_reject_token = NULL,
+               journal_accept_token = NULL,
+               journal_reject_token = NULL
+           WHERE id = ?
+             AND reviewer_id = ?
+             AND journal_id = ?
+             AND released_at IS NULL`,
+          [
+            contract.created_from_blacklist_id,
+            reviewerId,
+            contract.journal_id,
+          ]
+        );
+
+        if (release.affectedRows !== 1) {
+          await conn.rollback();
+          return res.status(409).json({
+            ok: false,
+            error: "blacklist_release_failed",
+          });
+        }
+
+        const [termination] = await conn.query(
+          `UPDATE reviewer_journal_contracts
+           SET contract_status = 'terminated',
+               ended_at = NOW()
+           WHERE id = ?
+             AND reviewer_id = ?
+             AND contract_status = 'active'`,
+          [contractId, reviewerId]
+        );
+
+        if (termination.affectedRows !== 1) {
+          await conn.rollback();
+          return res.status(409).json({
+            ok: false,
+            error: "contract_termination_failed",
+          });
+        }
+
+        await conn.commit();
+
+        // Require a new wallet verification for another termination.
+        req.session.journalContractsVerified = null;
+
+        return res.json({
+          ok: true,
+          terminated: true,
+          contractId,
+        });
+      } catch (err) {
+        if (conn) {
+          try {
+            await conn.rollback();
+          } catch (rollbackError) {
+            console.error("[reviewer] rollback error:", rollbackError);
+          }
+        }
+
+        console.error("[reviewer] journal termination error:", err);
+
+        return res.status(500).json({
+          ok: false,
+          error: "server_error",
+        });
+      } finally {
+        if (conn) conn.release();
+      }
+    }
+  );
 
   return router;
 }

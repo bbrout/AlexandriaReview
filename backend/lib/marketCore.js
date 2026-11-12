@@ -2,6 +2,7 @@
 // Core market logic for reviewer–journal matching
 
 import { createProposalAndSendEmails } from "./proposalEngine.js";
+import { subjectsCompatible } from "./subjectCompatibility.js";
 
 /**
  * Run matching for the segment associated with this journal,
@@ -41,7 +42,6 @@ function getPromiseDb(db) {
 // Internal helper: clear all possible trades in a given segment.
 // segmentClass + segmentDiv are the (class_code, division_code) pair.
 async function clearSegment(db, segmentClass, segmentDiv, deps = {}) {
-  if (!segmentClass || !segmentDiv) return;
   const conn = getPromiseDb(db);
   const { sendMail, BASE_URL } = deps;
 
@@ -50,35 +50,60 @@ async function clearSegment(db, segmentClass, segmentDiv, deps = {}) {
     //  - same class/division
     //  - bid >= ask
     //  - NO existing row in reviewer_journal_blacklist for that pair
-    const [matchRows] = await conn.query(
-      `
+    const [candidateRows] = await conn.query(`
       SELECT
-        j.id                 AS ask_id,
-        j.journal_id         AS journal_id,
+        j.id AS ask_id,
+        j.journal_id,
         j.percent_to_journal AS ask_pct,
-        r.id                 AS bid_id,
-        r.reviewer_id        AS reviewer_id,
-        r.percent_to_journal AS bid_pct
+        j.class_code AS j_class_code,
+        j.division_code AS j_division_code,
+        j.section_code1 AS j_section_code1,
+        j.section_code2 AS j_section_code2,
+        j.section_code3 AS j_section_code3,
+        j.section_code4 AS j_section_code4,
+        j.section_code5 AS j_section_code5,
+        r.id AS bid_id,
+        r.reviewer_id,
+        r.percent_to_journal AS bid_pct,
+        r.class_code AS r_class_code,
+        r.division_code AS r_division_code,
+        r.section_code1 AS r_section_code1,
+        r.section_code2 AS r_section_code2,
+        r.section_code3 AS r_section_code3,
+        r.section_code4 AS r_section_code4,
+        r.section_code5 AS r_section_code5
       FROM journal_market_asks j
       JOIN reviewer_market_bids r
-        ON r.class_code = j.class_code
-       AND r.division_code = j.division_code
-       AND r.percent_to_journal >= j.percent_to_journal
+        ON r.percent_to_journal >= j.percent_to_journal
       LEFT JOIN reviewer_journal_blacklist b
         ON b.reviewer_id = r.reviewer_id
-       AND b.journal_id  = j.journal_id
-      WHERE j.class_code   = ?
-        AND j.division_code = ?
-        AND b.id IS NULL     -- exclude pairs that already have any relationship
+       AND b.journal_id = j.journal_id
+       AND b.released_at IS NULL
+      WHERE b.id IS NULL
       ORDER BY
-        j.percent_to_journal ASC,  -- lowest ask first
-        j.created_at         ASC,
-        r.percent_to_journal DESC, -- highest bid first (given ask)
-        r.created_at         ASC
-      LIMIT 1
-      `,
-      [segmentClass, segmentDiv]
-    );
+        j.percent_to_journal ASC,
+        j.created_at ASC,
+        r.percent_to_journal DESC,
+        r.created_at ASC
+    `);
+
+    const matchRows = candidateRows.filter((row) => {
+      const journalSubject = {
+        class_code: row.j_class_code,
+        division_code: row.j_division_code,
+      };
+      const reviewerSubject = {
+        class_code: row.r_class_code,
+        division_code: row.r_division_code,
+      };
+
+      for (let i = 1; i <= 5; i++) {
+        journalSubject[`section_code${i}`] = row[`j_section_code${i}`];
+        reviewerSubject[`section_code${i}`] = row[`r_section_code${i}`];
+      }
+
+      return subjectsCompatible(journalSubject, reviewerSubject);
+    }).slice(0, 1);
 
     if (matchRows.length === 0) {
       // No tradable pair left in this segment (either no orders or all allowed
@@ -150,6 +175,9 @@ async function clearSegment(db, segmentClass, segmentDiv, deps = {}) {
 export async function runJournalMarketSummary(db, journalId, deps = {}) {
   const conn = getPromiseDb(db);
 
+  // Clear eligible trades across all Dewey classifications.
+  await clearSegment(conn, null, null, deps);
+
   let segmentClass = null;
   let segmentDiv = null;
 
@@ -195,8 +223,6 @@ export async function runJournalMarketSummary(db, journalId, deps = {}) {
     segmentDiv   = termRows[0].division_code;
   }
 
-  // 2. Clear trades in this segment (will create proposals + emails)
-  await clearSegment(conn, segmentClass, segmentDiv, deps);
 
   // 3. Snapshot *after* clearing
   const [lowestAskRows2] = await conn.query(
@@ -220,7 +246,8 @@ export async function runJournalMarketSummary(db, journalId, deps = {}) {
         SELECT 1
         FROM reviewer_journal_blacklist b
         WHERE b.reviewer_id = r.reviewer_id
-          AND b.journal_id  = ?
+        AND b.journal_id = ?
+        AND b.released_at IS NULL
       )
     ORDER BY r.percent_to_journal DESC, r.created_at ASC
     LIMIT 1
@@ -251,7 +278,6 @@ export async function runJournalMarketSummary(db, journalId, deps = {}) {
 
 // Allow non-journal actors (reviewer side) to clear a whole segment
 export async function clearSegmentForCodes(db, classCode, divisionCode, deps = {}) {
-  if (!classCode || !divisionCode) return;
   const conn = getPromiseDb(db);
   await clearSegment(conn, classCode, divisionCode, deps);
 }

@@ -21,6 +21,7 @@ export default function ReviewerTermsMaintenance() {
   // Data from backend
   const [reviewer, setReviewer] = useState(null);
   const [terms, setTerms] = useState(null);
+  const [termsReadOnly, setTermsReadOnly] = useState(null);
 
   // Form fields (for first-time setup)
   const [nickname, setNickname] = useState("");           // read-only copy
@@ -99,13 +100,40 @@ export default function ReviewerTermsMaintenance() {
           setReviewer(rev);
           setNickname(rev.nickname || "");
 
-          // Fetch existing terms
+          // Fetch existing terms and market eligibility.
           const tRes = await apiJson(`/api/reviewer/terms/${rev.id}`);
-          if (tRes.ok && tRes.json?.terms) {
-            setTerms(tRes.json.terms);
+  
+          if (!tRes.ok || typeof tRes.json?.termsReadOnly !== "boolean") {
+            throw new Error("Unable to determine whether reviewer terms can be edited.");
+          }
+
+          setTermsReadOnly(tRes.json.termsReadOnly);
+
+          if (tRes.json?.terms) {
+            const t = tRes.json.terms;
+
+            setTerms(t);
+            setPercentToJournal(String(t.percent_to_journal ?? ""));
+            setTurnaroundDays(String(t.turnaround_days ?? ""));
+            setMaxRevisions(String(t.max_revisions ?? "1"));
+            setStartingAskEth(String(t.starting_ask_eth ?? ""));
+            setMaxGasPriceGwei(String(t.max_gas_price_gwei ?? "50.00"));
+            setClassCode(String(t.class_code ?? ""));
+            setDivisionCode(String(t.division_code ?? ""));
+            setSectionCodes(
+              [
+                t.section_code1,
+                t.section_code2,
+                t.section_code3,
+                t.section_code4,
+                t.section_code5,
+              ]
+                .filter(Boolean)
+                .map(String)
+            );
           } else {
             setTerms(null);
-          }
+          } 
           setLoading(false);
         }
       } catch (e) {
@@ -138,7 +166,7 @@ export default function ReviewerTermsMaintenance() {
   //     -> { ok: true, sections: [{ code, name }] }
   // ------------------------------------------------------------
   useEffect(() => {
-    if (!reviewer || terms) return; // only needed if no terms yet
+    if (!reviewer) return; // only needed if no terms yet
     let cancelled = false;
 
     (async () => {
@@ -168,11 +196,11 @@ export default function ReviewerTermsMaintenance() {
     return () => {
       cancelled = true;
     };
-  }, [reviewer, terms]);
+  }, [reviewer]);
 
   // When class changes, load divisions
   useEffect(() => {
-    if (!reviewer || terms) return; // only used during first-time setup
+    if (!reviewer) return; // only used during first-time setup
 
     if (!classCode) {
       setDeweyDivisions([]);
@@ -205,9 +233,9 @@ export default function ReviewerTermsMaintenance() {
             ? json.divisions
             : [];
           setDeweyDivisions(divs);
-          setDivisionCode("");
-          setDeweySections([]);
-          setSectionCodes([]);
+          setDivisionCode((prev) =>
+            divs.some((d) => String(d.code) === String(prev)) ? prev : ""
+          );
         }
       } catch (e) {
         if (!cancelled) {
@@ -222,11 +250,11 @@ export default function ReviewerTermsMaintenance() {
     return () => {
       cancelled = true;
     };
-  }, [classCode, reviewer, terms]);
+  }, [classCode, reviewer]);
 
   // When division changes, load sections
   useEffect(() => {
-    if (!reviewer || terms) return;
+    if (!reviewer) return;
 
     if (!divisionCode) {
       setDeweySections([]);
@@ -254,8 +282,12 @@ export default function ReviewerTermsMaintenance() {
         }
         if (!cancelled) {
           const secs = Array.isArray(json?.sections) ? json.sections : [];
-          setDeweySections(secs);
-          setSectionCodes([]);
+            setDeweySections(secs);
+            setSectionCodes((prev) =>
+              prev.filter((code) =>
+                secs.some((s) => String(s.code) === String(code))
+              )
+            );
         }
       } catch (e) {
         if (!cancelled) {
@@ -270,7 +302,7 @@ export default function ReviewerTermsMaintenance() {
     return () => {
       cancelled = true;
     };
-  }, [divisionCode, reviewer, terms]);
+  }, [divisionCode, reviewer]);
 
   // ------------------------------------------------------------
   // 4) Section selection helper (max 5)
@@ -303,7 +335,7 @@ export default function ReviewerTermsMaintenance() {
   // ------------------------------------------------------------
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!reviewer || terms) return;
+    if (!reviewer) return;
 
     setFieldError("");
 
@@ -482,10 +514,9 @@ export default function ReviewerTermsMaintenance() {
     );
   };
 
-  const renderNewTermsForm = () => {
-    if (!reviewer || terms) return null;
-
-    return (
+    const renderNewTermsForm = () => {
+      if (!reviewer) return null;
+      return (
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Nickname display only */}
         <div className="mb-4">
@@ -720,9 +751,8 @@ export default function ReviewerTermsMaintenance() {
       <h1 className="text-2xl font-bold mb-4">Reviewer Terms</h1>
 
       {gateError && renderGateWarning()}
-      {!gateError && terms && renderExistingTerms()}
-      {!gateError && !terms && renderNewTermsForm()}
-
+      {!gateError && reviewer && termsReadOnly === true && renderExistingTerms()}
+      {!gateError && reviewer && termsReadOnly === false && renderNewTermsForm()}
       {DEBUG && (
         <pre className="mt-6 p-3 bg-gray-50 border text-xs text-gray-600 overflow-auto">
           {JSON.stringify(

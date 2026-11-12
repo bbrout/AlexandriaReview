@@ -2,6 +2,7 @@
 import dotenv from "dotenv";
 import express from "express";
 import Decimal from "decimal.js";
+import { ethers } from "ethers";
 
 dotenv.config();
 
@@ -13,6 +14,185 @@ function dlog(...args) {
   }
 }
 
+
+
+const depositEventInterface = new ethers.Interface([
+  "event Deposited(address indexed author, uint256 amount)",
+]);
+
+export async function verifySepoliaDeposit(txHash, authorWallet) {
+  if (!ethers.isHexString(txHash, 32)) {
+    throw new Error("Invalid transaction hash");
+  }
+
+  const rpcUrl = process.env.RPC_URL;
+  const contractAddress = process.env.ESCROW_CONTRACT_ADDRESS;
+
+  if (!rpcUrl || !ethers.isAddress(contractAddress)) {
+    throw new Error("Escrow blockchain configuration missing");
+  }
+
+  const provider = new ethers.JsonRpcProvider(rpcUrl);
+
+  try {
+    const network = await provider.getNetwork();
+    if (network.chainId !== 11155111n) {
+      throw new Error("RPC is not connected to Sepolia");
+    }
+
+    const tx = await provider.getTransaction(txHash);
+    const receipt = await provider.getTransactionReceipt(txHash);
+
+    if (!tx || !receipt || receipt.status !== 1) {
+      throw new Error("Deposit transaction is not confirmed");
+    }
+
+    if (
+      !tx.to ||
+      ethers.getAddress(tx.to) !== ethers.getAddress(contractAddress) ||
+      ethers.getAddress(tx.from) !== ethers.getAddress(authorWallet)
+    ) {
+      throw new Error("Deposit sender or destination does not match");
+    }
+
+    const depositEvents = receipt.logs
+      .filter(log =>
+        ethers.getAddress(log.address) === ethers.getAddress(contractAddress)
+      )
+      .map(log => {
+        try {
+          return depositEventInterface.parseLog(log);
+        } catch {
+          return null;
+        }
+      })
+      .filter(event => event?.name === "Deposited");
+
+    if (depositEvents.length !== 1) {
+      throw new Error("Expected exactly one Deposited event");
+    }
+
+    const event = depositEvents[0];
+
+    if (
+      ethers.getAddress(event.args.author) !== ethers.getAddress(authorWallet) ||
+      event.args.amount <= 0n ||
+      event.args.amount !== tx.value
+    ) {
+      throw new Error("Deposit event does not match transaction");
+    }
+
+    return {
+      amountWei: event.args.amount,
+      amountEth: ethers.formatEther(event.args.amount),
+      wallet: ethers.getAddress(event.args.author),
+      txHash: tx.hash,
+    };
+  } finally {
+    provider.destroy();
+  }
+}
+
+
+const withdrawalEventInterface = new ethers.Interface([
+  "event Withdrawn(address indexed author, uint256 amount)",
+]);
+
+export async function verifySepoliaWithdrawal(txHash, authorWallet) {
+  if (!ethers.isHexString(txHash, 32)) {
+    throw new Error("Invalid withdrawal transaction hash");
+  }
+
+  const rpcUrl = process.env.RPC_URL;
+  const contractAddress = process.env.ESCROW_CONTRACT_ADDRESS;
+
+  if (!rpcUrl || !ethers.isAddress(contractAddress) ||
+      !ethers.isAddress(authorWallet)) {
+    throw new Error("Invalid withdrawal verification configuration");
+  }
+
+  const provider = new ethers.JsonRpcProvider(rpcUrl);
+
+  try {
+    const network = await provider.getNetwork();
+    if (network.chainId !== 11155111n) {
+      throw new Error("RPC is not connected to Sepolia");
+    }
+
+    const tx = await provider.getTransaction(txHash);
+    const receipt = await provider.getTransactionReceipt(txHash);
+
+    if (!tx || !receipt || receipt.status !== 1 ||
+        receipt.blockNumber == null) {
+      throw new Error("Withdrawal transaction is not confirmed");
+    }
+
+    const expectedContract = ethers.getAddress(contractAddress);
+    const expectedAuthor = ethers.getAddress(authorWallet);
+
+    if (ethers.getAddress(tx.from) !== expectedAuthor ||
+        tx.value !== 0n) {
+      throw new Error("Withdrawal transaction sender or value does not match");
+    }
+
+    const isDirect =
+      tx.to && ethers.getAddress(tx.to) === expectedContract;
+
+    let directAmount = null;
+
+    if (isDirect) {
+      const parsedCall = new ethers.Interface([
+        "function withdraw(uint256 amount)"
+      ]).parseTransaction({ data: tx.data, value: tx.value });
+
+      if (!parsedCall || parsedCall.name !== "withdraw") {
+        throw new Error("Transaction did not call withdraw");
+      }
+
+      directAmount = parsedCall.args.amount;
+    } else {
+      // MetaMask may execute the escrow call through an intermediary.
+      // Require a nonempty contract-call destination and calldata.
+      if (!tx.to || tx.data.length <= 10) {
+        throw new Error("Invalid intermediary withdrawal transaction");
+      }
+    }
+
+    const events = receipt.logs
+      .filter(log =>
+        ethers.getAddress(log.address) === expectedContract
+      )
+      .map(log => {
+        try {
+          return withdrawalEventInterface.parseLog(log);
+        } catch {
+          return null;
+        }
+      })
+      .filter(event => event?.name === "Withdrawn");
+
+    if (events.length !== 1) {
+      throw new Error("Expected exactly one Withdrawn event");
+    }
+
+    const event = events[0];
+
+    if (ethers.getAddress(event.args.author) !== expectedAuthor ||
+        event.args.amount <= 0n ||
+        (isDirect && event.args.amount !== directAmount)) {
+      throw new Error("Withdrawal event does not match transaction");
+    }
+
+    return {
+      amountWei: event.args.amount,
+      amountEth: ethers.formatEther(event.args.amount),
+      wallet: expectedAuthor,
+      txHash: tx.hash,
+    };
+  } finally {
+    provider.destroy();
+  }
+}
 
 export default function authorEscrowRoutes(db) {
   const router = express.Router();
@@ -43,7 +223,7 @@ export default function authorEscrowRoutes(db) {
            running_available_eth
          FROM author_escrow_transactions
          WHERE author_id = ?
-         ORDER BY transaction_at DESC, id DESC
+         ORDER BY id DESC
          LIMIT 1`,
         [authorId],
         (err, rows) => {
@@ -59,6 +239,52 @@ export default function authorEscrowRoutes(db) {
       db.query(sql, params, (err, results) => {
         if (err) return reject(err);
         resolve(results);
+      });
+    });
+  }
+
+  function withDbTransaction(work) {
+    return new Promise((resolve, reject) => {
+      db.getConnection((connectionError, connection) => {
+        if (connectionError) return reject(connectionError);
+
+        const query = (sql, params = []) =>
+          new Promise((resolveQuery, rejectQuery) => {
+            connection.query(sql, params, (err, result) => {
+              if (err) return rejectQuery(err);
+              resolveQuery(result);
+            });
+          });
+
+        const rollback = (error) => {
+          connection.rollback((rollbackError) => {
+            connection.release();
+            if (rollbackError) {
+              console.error("Database rollback error:", rollbackError);
+            }
+            reject(error);
+          });
+        };
+
+        connection.beginTransaction(async (beginError) => {
+          if (beginError) {
+            connection.release();
+            return reject(beginError);
+          }
+
+          let result;
+          try {
+            result = await work(query);
+          } catch (error) {
+            return rollback(error);
+          }
+
+          connection.commit((commitError) => {
+            if (commitError) return rollback(commitError);
+            connection.release();
+            resolve(result);
+          });
+        });
       });
     });
   }
@@ -251,10 +477,10 @@ dlog("credit_eth:", credit_eth);
 dlog("gas_eth:", gas_eth);
 
 
-      if (!wallet || credit_eth === undefined || credit_eth === null) {
+      if (!wallet || !tx_hash) {
         return res.status(400).json({
           success: false,
-          message: "Missing wallet or credit_eth",
+          message: "Missing wallet or blockchain transaction hash",
         });
       }
 
@@ -267,74 +493,121 @@ dlog("gas_eth:", gas_eth);
         });
       }
 
-      const latest = await getLatestEscrowRow(author.id);
-      const oldBalance = latest ? dec(latest.running_balance_eth) : dec(0);
-      const oldLocked = latest ? dec(latest.running_locked_eth) : dec(0);
+      // The blockchain, not the browser, establishes the deposit amount.
+      const verifiedDeposit = await verifySepoliaDeposit(tx_hash, author.wallet);
 
-      const credit = dec(credit_eth || 0);
-        dlog("parsed credit:", credit.toFixed(18));
+      const recorded = await withDbTransaction(async (query) => {
+        // Serialize ledger additions for this author.
+        const authorRows = await query(
+          "SELECT id FROM authors WHERE id = ? FOR UPDATE",
+          [author.id]
+        );
 
-      if (credit.lte(0)) {
-        return res.status(400).json({
+        if (authorRows.length !== 1) {
+          throw new Error("Author disappeared during deposit recording");
+        }
+
+        // Check again under the lock to prevent concurrent duplicate credits.
+        const existingRows = await query(
+          `SELECT id, author_id, transaction_type
+           FROM author_escrow_transactions
+           WHERE tx_hash = ?
+           LIMIT 1`,
+          [verifiedDeposit.txHash]
+        );
+
+        if (existingRows.length) {
+          const existing = existingRows[0];
+
+          if (Number(existing.author_id) !== Number(author.id)) {
+            return { conflict: true };
+          }
+
+          return {
+            already_recorded: true,
+            transaction_id: existing.id,
+            transaction_type: existing.transaction_type,
+          };
+        }
+
+        const latestRows = await query(
+          `SELECT running_balance_eth, running_locked_eth
+           FROM author_escrow_transactions
+           WHERE author_id = ?
+           ORDER BY id DESC
+           LIMIT 1`,
+          [author.id]
+        );
+
+        const latest = latestRows[0];
+        const oldBalance = latest ? dec(latest.running_balance_eth) : dec(0);
+        const oldLocked = latest ? dec(latest.running_locked_eth) : dec(0);
+
+        const credit = dec(verifiedDeposit.amountEth);
+        if (credit.lte(0)) {
+          throw new Error("Verified deposit must be positive");
+        }
+
+        const newBalance = oldBalance.plus(credit);
+        const newLocked = oldLocked;
+        const newAvailable = newBalance.minus(newLocked);
+
+        const result = await query(
+          `INSERT INTO author_escrow_transactions (
+            author_id, transaction_at, created_by, transaction_type,
+            source_table, source_id, debit_eth, credit_eth,
+            gross_eth, gas_eth, lock_delta_eth,
+            running_balance_eth, running_locked_eth,
+            running_available_eth, notes, tx_hash,
+            wallet_address, created_at
+          ) VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+          [
+            author.id,
+            "system",
+            "deposit",
+            null,
+            null,
+            toFixed18(0),
+            toFixed18(credit),
+            toFixed18(credit),
+            null,
+            toFixed18(0),
+            toFixed18(newBalance),
+            toFixed18(newLocked),
+            toFixed18(newAvailable),
+            "Verified Sepolia escrow deposit",
+            verifiedDeposit.txHash,
+            verifiedDeposit.wallet,
+          ]
+        );
+
+        return {
+          transaction_id: result.insertId,
+          balance_eth: toFixed18(newBalance),
+          locked_eth: toFixed18(newLocked),
+          available_eth: toFixed18(newAvailable),
+        };
+      });
+
+      if (recorded.conflict) {
+        return res.status(409).json({
           success: false,
-          message: "Deposit credit_eth must be greater than zero",
+          message: "Transaction hash belongs to another author",
         });
       }
 
-      const newBalance = oldBalance.plus(credit);
-      const newLocked = oldLocked;
-      const newAvailable = newBalance.minus(newLocked);
-      const txAt = transaction_at || new Date().toISOString().slice(0, 19).replace("T", " ");
-
-      const result = await queryAsync(
-        `INSERT INTO author_escrow_transactions (
-          author_id,
-          transaction_at,
-          created_by,
-          transaction_type,
-          source_table,
-          source_id,
-          debit_eth,
-          credit_eth,
-          gross_eth,
-          gas_eth,
-          lock_delta_eth,
-          running_balance_eth,
-          running_locked_eth,
-          running_available_eth,
-          notes,
-          tx_hash,
-          wallet_address,
-          created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [
-          author.id,
-          txAt,
-          "system",
-          "deposit",
-          null,
-          null,
-          toFixed18(0),
-          toFixed18(credit),
-          gross_eth != null ? toFixed18(gross_eth) : null,
-          gas_eth != null ? toFixed18(gas_eth) : null,
-          toFixed18(0),
-          toFixed18(newBalance),
-          toFixed18(newLocked),
-          toFixed18(newAvailable),
-          notes || null,
-          tx_hash || null,
-          wallet_address || null,
-        ]
-      );
+      if (recorded.already_recorded) {
+        return res.json({
+          success: true,
+          ...recorded,
+          message: "Blockchain transaction already recorded",
+        });
+      }
 
       return res.json({
         success: true,
         message: "Deposit recorded",
-        transaction_id: result.insertId,
-        balance_eth: toFixed18(newBalance),
-        locked_eth: toFixed18(newLocked),
-        available_eth: toFixed18(newAvailable),
+        ...recorded,
       });
     } catch (err) {
       console.error("Deposit record error:", err);
@@ -347,20 +620,12 @@ dlog("gas_eth:", gas_eth);
 
   router.post("/api/author/escrow/withdraw", async (req, res) => {
     try {
-      const {
-        wallet,
-        amount_eth,
-        gas_eth,
-        tx_hash,
-        wallet_address,
-        notes,
-        transaction_at,
-      } = req.body;
+      const { wallet, tx_hash } = req.body || {};
 
-      if (!wallet || amount_eth === undefined || amount_eth === null) {
+      if (!wallet || !tx_hash) {
         return res.status(400).json({
           success: false,
-          message: "Missing wallet or amount_eth",
+          message: "Missing wallet or blockchain transaction hash",
         });
       }
 
@@ -373,88 +638,131 @@ dlog("gas_eth:", gas_eth);
         });
       }
 
-      const latest = await getLatestEscrowRow(author.id);
-      const oldBalance = latest ? dec(latest.running_balance_eth) : dec(0);
-      const oldLocked = latest ? dec(latest.running_locked_eth) : dec(0);
-      const oldAvailable = latest ? dec(latest.running_available_eth) : dec(0);
+      // Blockchain establishes the actual withdrawal amount.
+      const verified = await verifySepoliaWithdrawal(tx_hash, author.wallet);
 
-      const amount = dec(amount_eth || 0);
+      const recorded = await withDbTransaction(async (query) => {
+        // Serialize ledger additions for this author.
+        const authorRows = await query(
+          "SELECT id FROM authors WHERE id = ? FOR UPDATE",
+          [author.id]
+        );
 
-      if (amount.lte(0)) {
-        return res.status(400).json({
-          success: false,
-          message: "Withdrawal amount must be greater than zero",
-        });
-      }
+        if (authorRows.length !== 1) {
+          throw new Error("Author disappeared during withdrawal recording");
+        }
 
-      if (amount.gt(oldAvailable)) {
-        return res.status(400).json({
-          success: false,
-          message: "Withdrawal exceeds available escrow",
-          available_eth: toFixed18(oldAvailable),
-        });
-      }
+        // A confirmed transaction must never be debited twice.
+        const existingRows = await query(
+          `SELECT id, author_id, transaction_type
+           FROM author_escrow_transactions
+           WHERE tx_hash = ?
+           LIMIT 1`,
+          [verified.txHash]
+        );
 
-      const newBalance = oldBalance.minus(amount);
-      const newLocked = oldLocked;
-      const newAvailable = newBalance.minus(newLocked);
-      const txAt = transaction_at || new Date().toISOString().slice(0, 19).replace("T", " ");
+        if (existingRows.length) {
+          const existing = existingRows[0];
 
-      const result = await queryAsync(
-        `INSERT INTO author_escrow_transactions (
-          author_id,
-          transaction_at,
-          created_by,
-          transaction_type,
-          source_table,
-          source_id,
-          debit_eth,
-          credit_eth,
-          gross_eth,
-          gas_eth,
-          lock_delta_eth,
-          running_balance_eth,
-          running_locked_eth,
-          running_available_eth,
-          notes,
-          tx_hash,
-          wallet_address,
-          created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [
-          author.id,
-          txAt,
-          "system",
-          "withdrawal",
-          null,
-          null,
-          toFixed18(amount),
-          toFixed18(0),
-          null,
-          gas_eth != null ? toFixed18(gas_eth) : null,
-          toFixed18(0),
-          toFixed18(newBalance),
-          toFixed18(newLocked),
-          toFixed18(newAvailable),
-          notes || null,
-          tx_hash || null,
-          wallet_address || null,
-        ]
-      );
+          if (Number(existing.author_id) !== Number(author.id) ||
+              existing.transaction_type !== "withdrawal") {
+            return { conflict: true };
+          }
+
+          return {
+            already_recorded: true,
+            transaction_id: existing.id,
+          };
+        }
+
+        const latestRows = await query(
+          `SELECT running_balance_eth, running_locked_eth
+           FROM author_escrow_transactions
+           WHERE author_id = ?
+           ORDER BY id DESC
+           LIMIT 1`,
+          [author.id]
+        );
+
+        const latest = latestRows[0];
+        const oldBalance = latest ? dec(latest.running_balance_eth) : dec(0);
+        const oldLocked = latest ? dec(latest.running_locked_eth) : dec(0);
+
+        const debit = dec(verified.amountEth);
+
+        if (debit.lte(0)) {
+          throw new Error("Verified withdrawal must be positive");
+        }
+
+        const newBalance = oldBalance.minus(debit);
+        const newLocked = oldLocked;
+        const newAvailable = newBalance.minus(newLocked);
+
+        const result = await query(
+          `INSERT INTO author_escrow_transactions (
+            author_id, transaction_at, created_by, transaction_type,
+            source_table, source_id, debit_eth, credit_eth,
+            gross_eth, gas_eth, lock_delta_eth,
+            running_balance_eth, running_locked_eth,
+            running_available_eth, notes, tx_hash,
+            wallet_address, created_at
+          ) VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+          [
+            author.id,
+            "system",
+            "withdrawal",
+            null,
+            null,
+            toFixed18(debit),
+            toFixed18(0),
+            null,
+            null,
+            toFixed18(0),
+            toFixed18(newBalance),
+            toFixed18(newLocked),
+            toFixed18(newAvailable),
+            newAvailable.lt(0)
+              ? "Verified Sepolia withdrawal; WARNING: locked funds exceed remaining balance"
+              : "Verified Sepolia escrow withdrawal",
+            verified.txHash,
+            verified.wallet,
+          ]
+        );
+
+        return {
+          transaction_id: result.insertId,
+          balance_eth: toFixed18(newBalance),
+          locked_eth: toFixed18(newLocked),
+          available_eth: toFixed18(newAvailable),
+          shortfall: newAvailable.lt(0),
+        };
+      });
+
+      if (recorded.conflict) {
+        return res.status(409).json({
+          success: false,
+          message: "Transaction hash conflicts with an existing ledger entry",
+        });
+      }
+
+      if (recorded.already_recorded) {
+        return res.json({
+          success: true,
+          ...recorded,
+          message: "Withdrawal already recorded",
+        });
+      }
 
       return res.json({
         success: true,
         message: "Withdrawal recorded",
-        transaction_id: result.insertId,
-        balance_eth: toFixed18(newBalance),
-        locked_eth: toFixed18(newLocked),
-        available_eth: toFixed18(newAvailable),
+        ...recorded,
       });
     } catch (err) {
-      console.error("Withdrawal error:", err);
+      console.error("Withdrawal recording error:", err);
       return res.status(500).json({
         success: false,
-        message: "Failed to record withdrawal",
+        message: "Failed to verify or record withdrawal",
       });
     }
   });
