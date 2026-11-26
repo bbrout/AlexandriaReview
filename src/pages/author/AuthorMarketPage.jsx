@@ -20,6 +20,7 @@ export default function AuthorMarketPage() {
   });
 
   const [guardFailed, setGuardFailed] = useState(false);
+  const [engaged, setEngaged] = useState(null);
 
   const fatal = (msg) => {
     setStatusMsg(msg);
@@ -71,7 +72,23 @@ export default function AuthorMarketPage() {
           return;
         }
 
+        let engagementStatus = null;
+
+        try {
+          const resp = await api(
+            `/api/author/market/engagement?wallet=${encodeURIComponent(w)}`
+          );
+          const json = await resp.json();
+
+          if (resp.ok && json?.ok && typeof json.engaged === "boolean") {
+            engagementStatus = json.engaged;
+          }
+        } catch (e) {
+          console.error("Author engagement check failed:", e);
+        }
+
         if (!cancelled) {
+          setEngaged(engagementStatus);
           setDb({
             fetched: true,
             found: true,
@@ -125,6 +142,14 @@ export default function AuthorMarketPage() {
               </p>
             </div>
 
+            {engaged !== false && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 mb-4 text-amber-900">
+                {engaged === true
+                  ? "You have an outstanding review proposal or active contract. Journal selection and bid management are unavailable until it is resolved."
+                  : "Unable to verify contract status. Journal selection and bid management are temporarily unavailable."}
+              </div>
+            )}
+
             <div className="flex flex-wrap justify-center gap-3 mt-6">
               <button
                 onClick={() => navigate("/author/browse-market")}
@@ -135,14 +160,16 @@ export default function AuthorMarketPage() {
 
               <button
                 onClick={() => navigate("/author/journal-selection")}
-                className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg"
+                disabled={engaged !== false}
+                className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed"
               >
                 Select Journals
               </button>
 
               <button
                 onClick={() => navigate("/author/manage-bid")}
-                className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg"
+                disabled={engaged !== false}
+                className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-lg disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed"
               >
                 Manage Market bids
               </button>

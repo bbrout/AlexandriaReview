@@ -1,4 +1,4 @@
-// Shared Dewey subject compatibility for reviewer-journal markets.
+// Shared Dewey subject compatibility and contract classification.
 
 const normStr = (v) => {
   if (v === null || v === undefined) return null;
@@ -21,25 +21,51 @@ const extractSections = (row) => {
   return set;
 };
 
-export const subjectsCompatible = (a, b) => {
+export function computeContractCategories(a, b) {
   const classA = normStr(a.class_code);
   const classB = normStr(b.class_code);
 
-  if (classA && classB && classA !== classB) return false;
+  if (classA && classB && classA !== classB) {
+    throw new Error("category_mismatch_class");
+  }
 
   const divA = normStr(a.division_code);
   const divB = normStr(b.division_code);
 
-  if (divA && divB && divA !== divB) return false;
+  if (divA && divB && divA !== divB) {
+    throw new Error("category_mismatch_division");
+  }
 
   const secA = extractSections(a);
   const secB = extractSections(b);
 
-  if (secA.size === 0 || secB.size === 0) return true;
+  let section_codes;
 
-  for (const s of secA) {
-    if (secB.has(s)) return true;
+  if (secA.size && secB.size) {
+    section_codes = [...secA].filter(s => secB.has(s));
+
+    if (!section_codes.length) {
+      throw new Error("category_mismatch_section");
+    }
+  } else {
+    section_codes = [...(secA.size ? secA : secB)];
   }
 
-  return false;
+  return {
+    class_code: classA || classB || null,
+    division_code: divA || divB || null,
+    section_codes,
+  };
+}
+
+export const subjectsCompatible = (a, b) => {
+  try {
+    computeContractCategories(a, b);
+    return true;
+  } catch (err) {
+    if (err.message.startsWith("category_mismatch_")) {
+      return false;
+    }
+    throw err;
+  }
 };

@@ -13,6 +13,14 @@ export default function AuthorManageBidPage() {
   const [submission, setSubmission] = useState(null);
   const [selection, setSelection] = useState(null);
 
+  const selectedJournalCount = [
+    selection?.journal_id1,
+    selection?.journal_id2,
+    selection?.journal_id3,
+  ].filter(Boolean).length;
+
+  const hasSelectedJournal = selectedJournalCount > 0;
+
   const [marketView, setMarketView] = useState(null);
 
   const [bidAmount, setBidAmount] = useState("");
@@ -84,9 +92,11 @@ export default function AuthorManageBidPage() {
       if (marketRes.ok && marketJson.ok) {
         setMarketView(marketJson);
 
-        if (marketJson.actorBidEth != null) {
-          setBidAmount(String(marketJson.actorBidEth));
-        }
+        setBidAmount(
+          marketJson.actorBidEth != null
+            ? String(marketJson.actorBidEth)
+            : ""
+        );
       }
     } catch (err) {
       console.error(err);
@@ -104,6 +114,11 @@ export default function AuthorManageBidPage() {
     setErrorMsg("");
 
     try {
+      if (!hasSelectedJournal) {
+        setErrorMsg("Select at least one journal before saving a bid.");
+        return;
+      }
+
       const amount = Number(bidAmount);
 
       if (!Number.isFinite(amount) || amount <= 0) {
@@ -251,27 +266,48 @@ if (engagedMsg) {
         )}
 
         {/* Journals */}
-        {selection && (
-          <div className="border rounded-lg p-4">
-            <h2 className="font-semibold mb-2">
-              Selected Journals
-            </h2>
+        <div className="border rounded-lg p-4 space-y-3">
+          <h2 className="font-semibold">
+            Selected Journals ({selectedJournalCount} of 3)
+          </h2>
 
+          {hasSelectedJournal ? (
             <div className="space-y-1 text-sm">
-              {selection.journal_name1 && (
-                <div>{selection.journal_name1}</div>
-              )}
-
-              {selection.journal_name2 && (
-                <div>{selection.journal_name2}</div>
-              )}
-
-              {selection.journal_name3 && (
-                <div>{selection.journal_name3}</div>
+              {[1, 2, 3].map((n) =>
+                selection?.[`journal_id${n}`] ? (
+                  <div key={n}>
+                    {selection[`journal_name${n}`] ||
+                      `Journal ${selection[`journal_id${n}`]}`}
+                  </div>
+                ) : null
               )}
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="bg-amber-100 border border-amber-400
+                            text-amber-900 rounded p-3 text-sm">
+              <p className="font-semibold mb-1">
+                No journals selected
+              </p>
+              You must select at least one journal before
+              entering the reviewer market.
+            </div>
+          )}
+
+          <p className="text-sm text-gray-600">
+            You may select up to three journals to increase
+            your pool of eligible reviewers. Only one
+            reviewer and journal will ultimately be contracted.
+          </p>
+
+          <button
+            type="button"
+            onClick={() => nav("/author/journal-selection")}
+            className="px-4 py-2 bg-purple-600 hover:bg-purple-700
+                       text-white rounded"
+          >
+            {hasSelectedJournal ? "Manage Journals" : "Select Journals"}
+          </button>
+        </div>
 
         {/* Market */}
         <div className="border rounded-lg p-4 space-y-3">
@@ -284,9 +320,11 @@ if (engagedMsg) {
             Lowest reviewer ask:
             {" "}
             <strong>
-              {marketView?.lowestAskEth != null
-                ? `${marketView.lowestAskEth} ETH`
-                : "No asks"}
+              {!hasSelectedJournal
+                ? "Journal selection required"
+                : marketView?.lowestAskEth != null
+                  ? `${marketView.lowestAskEth} ETH`
+                  : "No asks"}
             </strong>
           </div>
 
@@ -328,7 +366,9 @@ if (engagedMsg) {
 
             <button
               onClick={handleSaveBid}
-              className="px-4 py-2 bg-blue-600 text-white rounded"
+              disabled={!hasSelectedJournal}
+              className="px-4 py-2 bg-blue-600 text-white rounded
+                         disabled:bg-gray-400 disabled:cursor-not-allowed"
             >
               Save Bid
             </button>

@@ -74,6 +74,7 @@ async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
       `SELECT id
        FROM submissions
        WHERE author_id = ?
+       AND status = 'uploaded'
        LIMIT 1`,
       [author.id]
     );
@@ -163,8 +164,12 @@ async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
       const params = [];
       let where = `
         c.contract_status = 'active'
-        AND JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?
-        AND JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?
+        AND c.categories_json IS NOT NULL
+        AND JSON_TYPE(c.categories_json) = 'OBJECT'
+        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.class_code')) = 'NULL'
+          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?)
+        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.division_code')) = 'NULL'
+          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?)
       `;
       params.push(class_code, division_code);
 
@@ -326,6 +331,7 @@ router.post("/reviewer-market/bid", async (req, res) => {
          status
        FROM submissions
        WHERE author_id = ?
+       AND status = 'uploaded'
        LIMIT 1`,
       [author.id]
     );
@@ -552,6 +558,7 @@ router.get("/reviewer-market/view", async (req, res) => {
          status
        FROM submissions
        WHERE author_id = ?
+       AND status = 'uploaded'
        LIMIT 1`,
       [author.id]
     );
@@ -749,6 +756,7 @@ router.get("/market/eligible-journals", async (req, res) => {
          status
        FROM submissions
        WHERE author_id = ?
+       AND status = 'uploaded'
        LIMIT 1`,
       [author.id]
     );
@@ -807,14 +815,14 @@ router.get("/market/eligible-journals", async (req, res) => {
           AND arb.status = 'blacklisted'
         WHERE
         c.contract_status = 'active'
+        AND c.categories_json IS NOT NULL
+        AND JSON_TYPE(c.categories_json) = 'OBJECT'
         AND arb.id IS NULL
-        AND JSON_UNQUOTE(
-          JSON_EXTRACT(c.categories_json, '$.class_code')
-        ) = ?
+        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.class_code')) = 'NULL'
+          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?)
 
-        AND JSON_UNQUOTE(
-          JSON_EXTRACT(c.categories_json, '$.division_code')
-        ) = ?
+        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.division_code')) = 'NULL'
+          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?)
 
         AND (
           ? IS NULL
@@ -868,6 +876,47 @@ router.get("/market/eligible-journals", async (req, res) => {
   }
 });
 
+// GET author engagement status
+router.get("/market/engagement", async (req, res) => {
+  try {
+    const wallet = String(req.query.wallet || "").trim().toLowerCase();
+
+    if (!wallet) {
+      return res.status(400).json({ ok: false, error: "wallet_required" });
+    }
+
+    const authors = await q(
+      `SELECT id FROM authors
+       WHERE LOWER(wallet) = ?
+       LIMIT 1`,
+      [wallet]
+    );
+
+    if (!authors.length) {
+      return res.status(404).json({ ok: false, error: "author_not_found" });
+    }
+
+    const engagedRows = await q(
+      `SELECT id
+       FROM author_reviewer_blacklist
+       WHERE author_id = ?
+         AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
+       LIMIT 1`,
+      [authors[0].id]
+    );
+
+    res.set("Cache-Control", "no-store");
+
+    return res.json({
+      ok: true,
+      engaged: engagedRows.length > 0
+    });
+  } catch (e) {
+    console.error("GET /author/market/engagement error:", e);
+    return res.status(500).json({ ok: false, error: "server_error" });
+  }
+});
+
 // GET current author journal selection
 router.get("/market/journal-selection", async (req, res) => {
   try {
@@ -895,6 +944,7 @@ router.get("/market/journal-selection", async (req, res) => {
       `SELECT id, author_id, class_code, division_code, section_code, status
        FROM submissions
        WHERE author_id = ?
+       AND status = 'uploaded'
        LIMIT 1`,
       [author.id]
     );
@@ -984,6 +1034,26 @@ router.post("/market/journal-selection", async (req, res) => {
 
     const author = authors[0];
 
+    // Author cannot enter reviewer market while engaged/pending elsewhere
+    const engagedRows = await q(
+      `SELECT id, reviewer_id, submission_id, status
+       FROM author_reviewer_blacklist
+       WHERE author_id = ?
+         AND status IN ('pending', 'A_accepted', 'R_accepted', 'active')
+       LIMIT 1`,
+      [author.id]
+    );
+
+    if (engagedRows.length) {
+      return res.status(409).json({
+        ok: false,
+        error: "author_engaged",
+        message:
+          "You cannot change journal selections while a review proposal or contract is outstanding.",
+        engagement: engagedRows[0],
+      });
+    }
+
     // ---------------------------------------------------
     // 2. Find submission
     // ---------------------------------------------------
@@ -997,6 +1067,7 @@ router.post("/market/journal-selection", async (req, res) => {
          status
        FROM submissions
        WHERE author_id = ?
+       AND status = 'uploaded'
        LIMIT 1`,
       [author.id]
     );
