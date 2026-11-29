@@ -236,9 +236,11 @@ const submitFinalReview = async () => {
               {submitResult && (
                 <div className="mt-4 rounded border border-green-400 bg-green-100 p-3 text-sm">
                   <p><strong>Final review submitted.</strong></p>
-                  <pre className="mt-2 text-xs overflow-auto whitespace-pre-wrap">
-                    {JSON.stringify(submitResult, null, 2)}
-                  </pre>
+                  {DEBUG && (
+                    <pre className="mt-2 text-xs overflow-auto whitespace-pre-wrap">
+                      {JSON.stringify(submitResult, null, 2)}
+                    </pre>
+                  )}
                 </div>
               )}
 

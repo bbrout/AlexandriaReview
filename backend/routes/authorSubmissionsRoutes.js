@@ -23,6 +23,23 @@ function rel(p) {
   return path.relative(UPLOAD_ROOT, p).replace(/\\/g, "/");
 }
 
+function absUploadPath(relPath) {
+  if (typeof relPath !== "string" || !relPath.trim()) {
+    throw new Error("invalid_upload_path");
+  }
+
+  const resolved = path.resolve(UPLOAD_ROOT, relPath);
+  const relative = path.relative(UPLOAD_ROOT, resolved);
+
+  if (!relative || relative === ".." ||
+      relative.startsWith(".." + path.sep) ||
+      path.isAbsolute(relative)) {
+    throw new Error("invalid_upload_path");
+  }
+
+  return resolved;
+}
+
 function ensureDir(p) {
   fs.mkdirSync(p, { recursive: true });
 }
