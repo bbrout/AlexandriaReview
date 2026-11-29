@@ -100,9 +100,24 @@ function fixture() {
             state.events.push("ownership");
         },
 
-        async getPersistedTransaction() {
+        async getPersistedTransaction(conn, reservation) {
+            // Reproduce the actual repository's internal
+            // signer ownership enforcement.
+            await repository.requireOwnedSigner(
+                conn,
+                reservation
+            );
+
             state.loads++;
-            return { ...persisted };
+
+            const result = { ...persisted };
+
+            await repository.requireOwnedSigner(
+                conn,
+                reservation
+            );
+
+            return result;
         },
 
         async getObligationByContract() {
@@ -488,17 +503,26 @@ await test("Final ownership loss prevents broadcast", async () => {
 await test("Final transaction alteration blocks", async () => {
     const f = fixture();
 
-    f.repository.getPersistedTransaction = async () => {
-        f.state.loads++;
+    const originalLoad =
+        f.repository.getPersistedTransaction.bind(
+            f.repository
+        );
 
-        return {
-            ...f.persisted,
-            signedTransaction:
-                f.state.fundingChecks
-                    ? "0x654321"
-                    : f.persisted.signedTransaction
+    f.repository.getPersistedTransaction =
+        async (conn, reservation) => {
+            const persisted = await originalLoad(
+                conn,
+                reservation
+            );
+
+            return {
+                ...persisted,
+                signedTransaction:
+                    f.state.fundingChecks
+                        ? "0x654321"
+                        : persisted.signedTransaction
+            };
         };
-    };
 
     const r = await broadcastPersistedTransaction(f);
 

@@ -30,18 +30,14 @@ export async function broadcastPersistedTransaction({
     }
 
     async function loadPersisted() {
+        // The repository establishes contract-first locking
+        // and verifies signer ownership internally.
         return repository.withTransaction(
-            async conn => {
-                await repository.requireOwnedSigner(
+            async conn =>
+                repository.getPersistedTransaction(
                     conn,
                     reservation
-                );
-
-                return repository.getPersistedTransaction(
-                    conn,
-                    reservation
-                );
-            }
+                )
         );
     }
 

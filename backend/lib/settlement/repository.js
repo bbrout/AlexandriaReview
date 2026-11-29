@@ -1,4 +1,4 @@
-import { ethToWeiExact } from "./ledger.js";
+import { ethToWeiExact, weiToEthExact } from "./ledger.js";
 import { insertFinalizedLedgerPayment } from "./ledger-persistence.js";
 import { validateSignedTransaction } from "./transactions.js";
 import { randomUUID } from "node:crypto";
@@ -716,6 +716,582 @@ export function createSettlementRepository(db) {
         });
     }
 
+
+    async function getSettlementExecutionState(
+        conn,
+        contractId
+    ) {
+        validateId(contractId, "contract_id");
+
+        function result(action, reason, extra = {}) {
+            return Object.freeze({
+                action,
+                reason,
+                contractId,
+                ...extra
+            });
+        }
+
+        // Establish author-first locking order before
+        // acquiring contract and settlement record locks.
+
+        const [owners] = await conn.query(`
+            SELECT CAST(author_id AS CHAR) AS author_id
+            FROM settlement_obligations
+            WHERE contract_id = ?
+        `, [contractId]);
+
+        if (owners.length !== 1) {
+            return result(
+                "blocked",
+                "execution_obligation_missing"
+            );
+        }
+
+        const authorId = validateId(
+            owners[0].author_id,
+            "author_id"
+        );
+
+        const [authors] = await conn.query(`
+            SELECT id
+            FROM authors
+            WHERE id = ?
+            FOR UPDATE
+        `, [authorId]);
+
+        if (authors.length !== 1) {
+            return result(
+                "blocked",
+                "execution_author_missing"
+            );
+        }
+
+        const [contracts] = await conn.query(`
+            SELECT
+                CAST(id AS CHAR) AS id,
+                CAST(author_id AS CHAR) AS author_id,
+                CAST(reviewer_id AS CHAR) AS reviewer_id,
+                CAST(selected_journal_id AS CHAR)
+                    AS journal_id,
+                CAST(agreed_eth AS CHAR) AS agreed_eth,
+                contract_status,
+                settlement_status,
+                escrow_locked,
+                review_outcome
+            FROM author_reviewer_contracts
+            WHERE id = ?
+            FOR UPDATE
+        `, [contractId]);
+
+        if (contracts.length !== 1) {
+            return result(
+                "blocked",
+                "execution_contract_missing"
+            );
+        }
+
+        const contract = contracts[0];
+
+        const data = await getObligationByContract(
+            conn,
+            contractId
+        );
+
+        if (!data) {
+            return result(
+                "blocked",
+                "execution_obligation_missing"
+            );
+        }
+
+        const { obligation, payments } = data;
+
+        if (
+            obligation.contract_id !== contractId ||
+            obligation.author_id !== authorId ||
+            contract.author_id !== authorId ||
+            obligation.author_id !== contract.author_id ||
+            obligation.reviewer_id !== contract.reviewer_id ||
+            obligation.journal_id !== contract.journal_id ||
+            ethToWeiExact(contract.agreed_eth) !==
+                BigInt(obligation.contract_wei)
+        ) {
+            return result(
+                "blocked",
+                "execution_contract_identity_mismatch"
+            );
+        }
+
+        const context = {
+            obligationId: obligation.id,
+            chainId: obligation.chain_id,
+            escrowAddress: obligation.escrow_address
+        };
+
+        if (obligation.status === "settled") {
+            if (
+                contract.contract_status !== "fulfilled" ||
+                contract.settlement_status !== "complete" ||
+                Number(contract.escrow_locked) !== 0
+            ) {
+                return result(
+                    "blocked",
+                    "execution_settled_state_inconsistent",
+                    context
+                );
+            }
+
+            return result(
+                "verify_completion",
+                "execution_already_settled",
+                context
+            );
+        }
+
+        if (
+            contract.contract_status !== "active" ||
+            Number(contract.escrow_locked) !== 1 ||
+            contract.settlement_status !== "not_started"
+        ) {
+            return result(
+                "blocked",
+                "execution_contract_not_reserved",
+                context
+            );
+        }
+
+        if (obligation.status === "awaiting_publication") {
+            if (payments.some(payment =>
+                !["pending", "not_required"].includes(
+                    payment.status
+                )
+            )) {
+                return result(
+                    "blocked",
+                    "execution_premature_payment_state",
+                    context
+                );
+            }
+
+            return result(
+                "authorize",
+                "execution_awaiting_publication",
+                context
+            );
+        }
+
+        if (!["ready", "settling"].includes(
+            obligation.status
+        )) {
+            return result(
+                "blocked",
+                "execution_obligation_not_executable",
+                context
+            );
+        }
+
+        if (!["acceptable", "unacceptable"].includes(
+            contract.review_outcome
+        )) {
+            return result(
+                "blocked",
+                "execution_review_not_completed",
+                context
+            );
+        }
+
+        const executing = [];
+        const pending = [];
+
+        for (const payment of payments) {
+            const [signers] = await conn.query(`
+                SELECT
+                    CAST(chain_id AS CHAR) AS chain_id,
+                    signer_address,
+                    CAST(reserved_nonce AS CHAR)
+                        AS reserved_nonce,
+                    (
+                        lock_expires_at > UTC_TIMESTAMP()
+                    ) AS lease_active,
+                    blocked
+                FROM settlement_signers
+                WHERE active_payment_id = ?
+                FOR UPDATE
+            `, [payment.id]);
+
+            const [attempts] = await conn.query(`
+                SELECT
+                    CAST(id AS CHAR) AS id,
+                    CAST(payment_id AS CHAR) AS payment_id,
+                    attempt_number,
+                    CAST(chain_id AS CHAR) AS chain_id,
+                    signer_address,
+                    CAST(nonce AS CHAR) AS nonce,
+                    tx_hash,
+                    status,
+                    CAST(receipt_block_number AS CHAR)
+                        AS receipt_block_number,
+                    receipt_block_hash,
+                    CAST(finalized_block_number AS CHAR)
+                        AS finalized_block_number,
+                    finalized_block_hash,
+                    receipt_log_index,
+                    CAST(gas_used AS CHAR) AS gas_used,
+                    CAST(effective_gas_price_wei AS CHAR)
+                        AS effective_gas_price_wei
+                FROM settlement_transaction_attempts
+                WHERE payment_id = ?
+                ORDER BY attempt_number
+                FOR UPDATE
+            `, [payment.id]);
+
+            const paymentContext = {
+                ...context,
+                paymentId: payment.id,
+                recipientRole: payment.recipient_role
+            };
+
+            if (
+                signers.length > 1 ||
+                attempts.length > 1
+            ) {
+                return result(
+                    "blocked",
+                    "execution_multiple_reservations_or_attempts",
+                    paymentContext
+                );
+            }
+
+            if (payment.status === "blocked") {
+                return result(
+                    "blocked",
+                    "execution_payment_blocked",
+                    paymentContext
+                );
+            }
+
+            if (payment.status === "not_required") {
+                if (
+                    BigInt(payment.amount_wei) !== 0n ||
+                    payment.ledger_transaction_id !== null ||
+                    payment.paid_at !== null ||
+                    signers.length !== 0 ||
+                    attempts.length !== 0
+                ) {
+                    return result(
+                        "blocked",
+                        "execution_zero_payment_inconsistent",
+                        paymentContext
+                    );
+                }
+
+                continue;
+            }
+
+            if (payment.status === "paid") {
+                if (
+                    obligation.status !== "settling" ||
+                    !payment.ledger_transaction_id ||
+                    !payment.paid_at ||
+                    signers.length !== 0 ||
+                    attempts.length !== 1 ||
+                    attempts[0].status !== "finalized" ||
+                    attempts[0].attempt_number !== 1 ||
+                    attempts[0].payment_id !== payment.id ||
+                    attempts[0].chain_id !== obligation.chain_id
+                ) {
+                    return result(
+                        "blocked",
+                        "execution_paid_state_inconsistent",
+                        paymentContext
+                    );
+                }
+
+                // Verify the committed financial record
+                // before allowing any subsequent payment.
+
+                await verifyRecordedPayment(
+                    conn,
+                    {
+                        obligation,
+                        payment,
+                        attempt: attempts[0],
+                        authorId,
+                        contractId
+                    }
+                );
+
+                continue;
+            }
+
+            if (
+                payment.ledger_transaction_id !== null ||
+                payment.paid_at !== null
+            ) {
+                return result(
+                    "blocked",
+                    "execution_unpaid_ledger_conflict",
+                    paymentContext
+                );
+            }
+
+            if (payment.status === "pending") {
+                if (
+                    signers.length !== 0 ||
+                    attempts.length !== 0
+                ) {
+                    return result(
+                        "blocked",
+                        "execution_pending_state_inconsistent",
+                        paymentContext
+                    );
+                }
+
+                pending.push(paymentContext);
+                continue;
+            }
+
+            if (payment.status !== "executing") {
+                return result(
+                    "blocked",
+                    "execution_unknown_payment_state",
+                    paymentContext
+                );
+            }
+
+            if (
+                obligation.status !== "settling" ||
+                signers.length !== 1
+            ) {
+                return result(
+                    "blocked",
+                    "execution_reservation_missing",
+                    paymentContext
+                );
+            }
+
+            const signer = signers[0];
+
+            if (
+                Number(signer.blocked) !== 0 ||
+                signer.chain_id !== obligation.chain_id ||
+                typeof signer.reserved_nonce !== "string" ||
+                !/^(0|[1-9][0-9]*)$/.test(
+                    signer.reserved_nonce
+                )
+            ) {
+                return result(
+                    "blocked",
+                    "execution_reservation_invalid",
+                    paymentContext
+                );
+            }
+
+            const signerAddress = validateWallet(
+                signer.signer_address
+            );
+
+            const attempt = attempts[0] ?? null;
+
+            if (attempt) {
+                if (
+                    attempt.attempt_number !== 1 ||
+                    attempt.payment_id !== payment.id ||
+                    attempt.chain_id !== signer.chain_id ||
+                    validateWallet(attempt.signer_address) !==
+                        signerAddress ||
+                    attempt.nonce !== signer.reserved_nonce ||
+                    typeof attempt.tx_hash !== "string" ||
+                    !/^0x[a-fA-F0-9]{64}$/.test(
+                        attempt.tx_hash
+                    ) ||
+                    !["signed", "broadcast", "confirmed"].includes(
+                        attempt.status
+                    )
+                ) {
+                    return result(
+                        "blocked",
+                        "execution_attempt_inconsistent",
+                        paymentContext
+                    );
+                }
+            }
+
+            executing.push({
+                ...paymentContext,
+                signerAddress,
+                nonce: signer.reserved_nonce,
+                leaseActive:
+                    Number(signer.lease_active) === 1,
+                attemptId: attempt?.id ?? null,
+                attemptStatus: attempt?.status ?? null,
+                txHash: attempt?.tx_hash ?? null
+            });
+        }
+
+        if (executing.length > 1) {
+            return result(
+                "blocked",
+                "execution_multiple_active_payments",
+                context
+            );
+        }
+
+        if (executing.length === 1) {
+            const current = executing[0];
+
+            if (current.leaseActive) {
+                return result(
+                    "wait",
+                    "execution_signer_lease_active",
+                    current
+                );
+            }
+
+            return result(
+                "recover",
+                current.attemptId === null
+                    ? "execution_reserved_without_transaction"
+                    : "execution_persisted_transaction",
+                current
+            );
+        }
+
+        if (pending.length > 0) {
+            const priority = {
+                reviewer: 0,
+                journal: 1,
+                ar: 2
+            };
+
+            pending.sort(
+                (a, b) =>
+                    priority[a.recipientRole] -
+                    priority[b.recipientRole]
+            );
+
+            return result(
+                "reserve",
+                "execution_next_pending_payment",
+                pending[0]
+            );
+        }
+
+        if (obligation.status !== "settling") {
+            return result(
+                "blocked",
+                "execution_completion_state_inconsistent",
+                context
+            );
+        }
+
+        return result(
+            "complete",
+            "execution_all_payments_recorded",
+            context
+        );
+    }
+
+
+    async function reserveExecutionPayment(
+        conn,
+        input
+    ) {
+        const contractId = validateId(
+            input.contractId,
+            "contract_id"
+        );
+
+        const paymentId = validateId(
+            input.paymentId,
+            "payment_id"
+        );
+
+        const chainId = validateId(
+            input.chainId,
+            "chain_id"
+        );
+
+        const signerAddress = validateWallet(
+            input.signerAddress
+        );
+
+        if (!["reserve", "recover"].includes(
+            input.expectedAction
+        )) {
+            throw new Error(
+                "invalid_expected_execution_action"
+            );
+        }
+
+        const state = await getSettlementExecutionState(
+            conn,
+            contractId
+        );
+
+        if (
+            state.action !== input.expectedAction ||
+            state.paymentId !== paymentId ||
+            state.obligationId !== input.obligationId ||
+            state.chainId !== chainId
+        ) {
+            return Object.freeze({
+                action: "retry",
+                reason: "execution_state_changed",
+                contractId,
+                paymentId
+            });
+        }
+
+        if (state.action === "recover") {
+            if (
+                state.signerAddress !== signerAddress ||
+                state.nonce !== input.nonce
+            ) {
+                throw new Error(
+                    "execution_recovery_identity_mismatch"
+                );
+            }
+        }
+
+        const reservation = await reserveSigner(
+            conn,
+            {
+                contractId,
+                paymentId,
+                chainId,
+                signerAddress,
+                nonce: input.nonce,
+                leaseSeconds: input.leaseSeconds
+            }
+        );
+
+        if (
+            reservation.contractId !== contractId ||
+            reservation.obligationId !==
+                state.obligationId ||
+            reservation.paymentId !== paymentId ||
+            reservation.chainId !== chainId ||
+            reservation.signerAddress !== signerAddress ||
+            reservation.nonce !== input.nonce ||
+            reservation.recoveryRequired !==
+                (state.action === "recover")
+        ) {
+            throw new Error(
+                "execution_reservation_result_mismatch"
+            );
+        }
+
+        return Object.freeze({
+            action: "reserved",
+            reason: reservation.recoveryRequired
+                ? "execution_reservation_recovered"
+                : "execution_payment_reserved",
+            reservation
+        });
+    }
+
     async function reserveSigner(conn, input) {
         const contractId = validateId(
             input.contractId, "contract_id"
@@ -1019,6 +1595,57 @@ export function createSettlementRepository(db) {
         }
 
         return true;
+    }
+
+
+    async function relinquishSignerLease(
+        conn,
+        reservation
+    ) {
+        // Validate and lock the existing signer row.
+        // Expired or superseded ownership cannot
+        // relinquish another worker's lease.
+
+        await requireOwnedSigner(conn, reservation);
+
+        const [updated] = await conn.query(`
+            UPDATE settlement_signers
+            SET
+                lock_token = NULL,
+                lock_expires_at = NULL
+            WHERE chain_id = ?
+              AND signer_address = ?
+              AND active_payment_id = ?
+              AND reserved_nonce = ?
+              AND lock_token = ?
+              AND lock_expires_at > UTC_TIMESTAMP()
+              AND blocked = 0
+        `, [
+            reservation.chainId,
+            validateWallet(reservation.signerAddress),
+            reservation.paymentId,
+            reservation.nonce,
+            reservation.token
+        ]);
+
+        if (updated.affectedRows !== 1) {
+            throw new Error(
+                "signer_lease_relinquishment_failed"
+            );
+        }
+
+        return Object.freeze({
+            action: "relinquished",
+            reason: "signer_worker_lease_relinquished",
+            contractId: reservation.contractId,
+            obligationId: reservation.obligationId,
+            paymentId: reservation.paymentId,
+            chainId: reservation.chainId,
+            signerAddress:
+                validateWallet(reservation.signerAddress),
+            nonce: reservation.nonce,
+            reservationPreserved: true
+        });
     }
 
     async function persistSignedTransaction(
@@ -2270,6 +2897,495 @@ export function createSettlementRepository(db) {
         });
     }
 
+
+
+    // Caller must hold the author and relevant
+    // settlement record locks in canonical order.
+    //
+    // Verify previously committed financial evidence.
+    // This function performs no financial writes
+    // and makes no blockchain requests.
+
+    async function verifyRecordedPayment(
+        conn,
+        {
+            obligation,
+            payment,
+            attempt,
+            authorId,
+            contractId
+        }
+    ) {
+        const role = payment.recipient_role;
+        const amount = BigInt(payment.amount_wei);
+
+        const transactionTypes = {
+            reviewer: "reviewer_payment",
+            journal: "journal_payment",
+            ar: "ar_payment"
+        };
+
+        const validHash = value =>
+            typeof value === "string" &&
+            /^0x[a-fA-F0-9]{64}$/.test(value);
+
+        const validInteger = value =>
+            typeof value === "string" &&
+            /^(0|[1-9][0-9]*)$/.test(value);
+
+        if (
+            attempt.status !== "finalized" ||
+            attempt.chain_id !==
+                String(obligation.chain_id) ||
+            !validHash(attempt.tx_hash) ||
+            !validHash(attempt.receipt_block_hash) ||
+            !validHash(attempt.finalized_block_hash) ||
+            !validInteger(attempt.receipt_block_number) ||
+            !validInteger(attempt.finalized_block_number) ||
+            BigInt(attempt.finalized_block_number) <
+                BigInt(attempt.receipt_block_number) ||
+            (
+                attempt.finalized_block_number ===
+                    attempt.receipt_block_number &&
+                attempt.finalized_block_hash.toLowerCase() !==
+                    attempt.receipt_block_hash.toLowerCase()
+            ) ||
+            !Number.isSafeInteger(attempt.receipt_log_index) ||
+            attempt.receipt_log_index < 0 ||
+            !validInteger(attempt.gas_used) ||
+            BigInt(attempt.gas_used) === 0n ||
+            !validInteger(attempt.effective_gas_price_wei)
+        ) {
+            throw new Error(
+                "completion_finality_evidence_invalid"
+            );
+        }
+
+        const [ledgerRows] = await conn.query(`
+            SELECT
+                CAST(id AS CHAR) AS id,
+                CAST(author_id AS CHAR) AS author_id,
+                transaction_type,
+                source_table,
+                CAST(source_id AS CHAR) AS source_id,
+                CAST(debit_eth AS CHAR) AS debit_eth,
+                CAST(credit_eth AS CHAR) AS credit_eth,
+                CAST(gross_eth AS CHAR) AS gross_eth,
+                CAST(gas_eth AS CHAR) AS gas_eth,
+                CAST(lock_delta_eth AS CHAR)
+                    AS lock_delta_eth,
+                tx_hash,
+                wallet_address
+            FROM author_escrow_transactions
+            WHERE tx_hash = ?
+            FOR UPDATE
+        `, [attempt.tx_hash]);
+
+        if (ledgerRows.length !== 1) {
+            throw new Error(
+                "completion_ledger_count_mismatch"
+            );
+        }
+
+        const ledger = ledgerRows[0];
+
+        const gasCost =
+            BigInt(attempt.gas_used) *
+            BigInt(attempt.effective_gas_price_wei);
+
+        if (
+            ledger.id !==
+                String(payment.ledger_transaction_id) ||
+            ledger.author_id !== authorId ||
+            ledger.transaction_type !==
+                transactionTypes[role] ||
+            ledger.source_table !==
+                "author_reviewer_contracts" ||
+            ledger.source_id !== contractId ||
+            ledger.tx_hash?.toLowerCase() !==
+                attempt.tx_hash.toLowerCase() ||
+            ledger.wallet_address?.toLowerCase() !==
+                payment.recipient_wallet.toLowerCase() ||
+            ethToWeiExact(ledger.debit_eth) !== amount ||
+            ethToWeiExact(ledger.credit_eth) !== 0n ||
+            ethToWeiExact(ledger.gross_eth) !== amount ||
+            ethToWeiExact(ledger.lock_delta_eth) !== -amount ||
+            ethToWeiExact(ledger.gas_eth) !== gasCost
+        ) {
+            throw new Error(
+                "completion_ledger_integrity_mismatch"
+            );
+        }
+
+        return true;
+    }
+
+    async function completeSettlementObligation(
+        conn,
+        contractId
+    ) {
+        if (
+            typeof contractId !== "string" ||
+            !/^[1-9][0-9]*$/.test(contractId)
+        ) {
+            throw new Error("invalid_contract_id");
+        }
+
+        // Establish author-first locking order.
+        const [owners] = await conn.query(`
+            SELECT CAST(author_id AS CHAR) AS author_id
+            FROM settlement_obligations
+            WHERE contract_id = ?
+        `, [contractId]);
+
+        if (owners.length !== 1) {
+            throw new Error("completion_obligation_missing");
+        }
+
+        const authorId = owners[0].author_id;
+
+        const [authors] = await conn.query(`
+            SELECT id
+            FROM authors
+            WHERE id = ?
+            FOR UPDATE
+        `, [authorId]);
+
+        if (authors.length !== 1) {
+            throw new Error("completion_author_missing");
+        }
+
+        const [contracts] = await conn.query(`
+            SELECT
+                CAST(id AS CHAR) AS id,
+                CAST(author_id AS CHAR) AS author_id,
+                CAST(reviewer_id AS CHAR) AS reviewer_id,
+                CAST(submission_id AS CHAR) AS submission_id,
+                CAST(selected_journal_id AS CHAR)
+                    AS selected_journal_id,
+                CAST(created_from_blacklist_id AS CHAR)
+                    AS blacklist_id,
+                CAST(agreed_eth AS CHAR) AS agreed_eth,
+                CAST(reviewer_paid_eth AS CHAR)
+                    AS reviewer_paid_eth,
+                CAST(journal_paid_eth AS CHAR)
+                    AS journal_paid_eth,
+                CAST(ar_paid_eth AS CHAR)
+                    AS ar_paid_eth,
+                contract_status,
+                settlement_status,
+                escrow_locked,
+                fulfilled_at,
+                review_outcome
+            FROM author_reviewer_contracts
+            WHERE id = ?
+            FOR UPDATE
+        `, [contractId]);
+
+        if (contracts.length !== 1) {
+            throw new Error("completion_contract_missing");
+        }
+
+        const contract = contracts[0];
+
+        const { obligation, payments } =
+            await getObligationByContract(
+                conn,
+                contractId
+            );
+
+        if (
+            String(obligation.author_id) !== authorId ||
+            contract.author_id !== authorId ||
+            String(obligation.reviewer_id) !==
+                contract.reviewer_id ||
+            String(obligation.journal_id) !==
+                contract.selected_journal_id ||
+            String(obligation.contract_id) !== contractId ||
+            ethToWeiExact(contract.agreed_eth) !==
+                BigInt(obligation.contract_wei)
+        ) {
+            throw new Error(
+                "completion_contract_identity_mismatch"
+            );
+        }
+
+        if (![
+            "acceptable",
+            "unacceptable"
+        ].includes(contract.review_outcome)) {
+            throw new Error("completion_review_outcome_missing");
+        }
+
+        if (![
+            "settling",
+            "settled"
+        ].includes(obligation.status)) {
+            throw new Error("completion_obligation_not_ready");
+        }
+
+        const amounts = {
+            reviewer: BigInt(obligation.reviewer_wei),
+            journal: BigInt(obligation.journal_wei),
+            ar: BigInt(obligation.ar_fee_wei)
+        };
+
+        let total = 0n;
+
+        for (const payment of payments) {
+            const role = payment.recipient_role;
+            const amount = BigInt(payment.amount_wei);
+
+            if (amount !== amounts[role]) {
+                throw new Error(
+                    "completion_payment_amount_mismatch"
+                );
+            }
+
+            if (amount === 0n) {
+                if (
+                    payment.status !== "not_required" ||
+                    payment.ledger_transaction_id !== null
+                ) {
+                    throw new Error(
+                        "completion_zero_payment_invalid"
+                    );
+                }
+
+                continue;
+            }
+
+            if (
+                payment.status !== "paid" ||
+                !payment.ledger_transaction_id ||
+                !payment.paid_at
+            ) {
+                throw new Error(
+                    "completion_payment_not_finalized"
+                );
+            }
+
+            const [signers] = await conn.query(`
+                SELECT active_payment_id
+                FROM settlement_signers
+                WHERE active_payment_id = ?
+                FOR UPDATE
+            `, [payment.id]);
+
+            if (signers.length !== 0) {
+                throw new Error(
+                    "completion_signer_still_reserved"
+                );
+            }
+
+            const [attempts] = await conn.query(`
+                SELECT
+                    tx_hash,
+                    status,
+                    CAST(chain_id AS CHAR) AS chain_id,
+                    CAST(receipt_block_number AS CHAR)
+                        AS receipt_block_number,
+                    receipt_block_hash,
+                    CAST(finalized_block_number AS CHAR)
+                        AS finalized_block_number,
+                    finalized_block_hash,
+                    receipt_log_index,
+                    CAST(gas_used AS CHAR) AS gas_used,
+                    CAST(effective_gas_price_wei AS CHAR)
+                        AS effective_gas_price_wei
+                FROM settlement_transaction_attempts
+                WHERE payment_id = ?
+                FOR UPDATE
+            `, [payment.id]);
+
+            if (attempts.length !== 1) {
+                throw new Error(
+                    "completion_attempt_count_mismatch"
+                );
+            }
+
+            const attempt = attempts[0];
+
+            await verifyRecordedPayment(
+                conn,
+                {
+                    obligation,
+                    payment,
+                    attempt,
+                    authorId,
+                    contractId
+                }
+            );
+
+            total += amount;
+        }
+
+        if (total !== BigInt(obligation.contract_wei)) {
+            throw new Error(
+                "completion_amount_conservation_failed"
+            );
+        }
+
+        const [engagements] = await conn.query(`
+            SELECT
+                CAST(id AS CHAR) AS id,
+                CAST(author_id AS CHAR) AS author_id,
+                CAST(reviewer_id AS CHAR) AS reviewer_id,
+                CAST(submission_id AS CHAR) AS submission_id,
+                CAST(selected_journal_id AS CHAR)
+                    AS selected_journal_id,
+                status,
+                is_permanent
+            FROM author_reviewer_blacklist
+            WHERE id = ?
+            FOR UPDATE
+        `, [contract.blacklist_id]);
+
+        function result(alreadyCompleted) {
+            return Object.freeze({
+                status: "settled",
+                contractId,
+                obligationId: String(obligation.id),
+                totalPaidWei: total.toString(),
+                reviewerPaidWei: amounts.reviewer.toString(),
+                journalPaidWei: amounts.journal.toString(),
+                arPaidWei: amounts.ar.toString(),
+                alreadyCompleted
+            });
+        }
+
+        // Recovery after a successful or uncertain commit.
+        if (obligation.status === "settled") {
+            if (
+                !obligation.settled_at ||
+                contract.contract_status !== "fulfilled" ||
+                contract.settlement_status !== "complete" ||
+                !contract.fulfilled_at ||
+                Number(contract.escrow_locked) !== 0 ||
+                engagements.length !== 0 ||
+                ethToWeiExact(contract.reviewer_paid_eth) !==
+                    amounts.reviewer ||
+                ethToWeiExact(contract.journal_paid_eth) !==
+                    amounts.journal ||
+                ethToWeiExact(contract.ar_paid_eth) !==
+                    amounts.ar
+            ) {
+                throw new Error(
+                    "completion_existing_state_inconsistent"
+                );
+            }
+
+            return result(true);
+        }
+
+        if (
+            contract.contract_status !== "active" ||
+            Number(contract.escrow_locked) !== 1 ||
+            contract.settlement_status !== "not_started" ||
+            contract.fulfilled_at !== null ||
+            obligation.settled_at !== null ||
+            ethToWeiExact(contract.reviewer_paid_eth) !== 0n ||
+            ethToWeiExact(contract.journal_paid_eth) !== 0n ||
+            ethToWeiExact(contract.ar_paid_eth) !== 0n
+        ) {
+            throw new Error(
+                "completion_active_state_inconsistent"
+            );
+        }
+
+        if (engagements.length !== 1) {
+            throw new Error(
+                "completion_engagement_missing"
+            );
+        }
+
+        const engagement = engagements[0];
+
+        if (
+            engagement.author_id !== authorId ||
+            engagement.reviewer_id !== contract.reviewer_id ||
+            engagement.submission_id !== contract.submission_id ||
+            engagement.selected_journal_id !==
+                contract.selected_journal_id ||
+            engagement.status !== "active" ||
+            Number(engagement.is_permanent) !== 0
+        ) {
+            throw new Error(
+                "completion_engagement_identity_mismatch"
+            );
+        }
+
+        const [contractUpdated] = await conn.query(`
+            UPDATE author_reviewer_contracts
+            SET
+                contract_status = 'fulfilled',
+                settlement_status = 'complete',
+                reviewer_paid_eth = ?,
+                journal_paid_eth = ?,
+                ar_paid_eth = ?,
+                escrow_locked = 0,
+                fulfilled_at = CURRENT_TIMESTAMP,
+                settlement_updated_at = CURRENT_TIMESTAMP,
+                settlement_last_error = NULL
+            WHERE id = ?
+              AND contract_status = 'active'
+              AND escrow_locked = 1
+              AND settlement_status = 'not_started'
+        `, [
+            weiToEthExact(amounts.reviewer),
+            weiToEthExact(amounts.journal),
+            weiToEthExact(amounts.ar),
+            contractId
+        ]);
+
+        if (contractUpdated.affectedRows !== 1) {
+            throw new Error(
+                "completion_contract_update_failed"
+            );
+        }
+
+        const [obligationUpdated] = await conn.query(`
+            UPDATE settlement_obligations
+            SET
+                status = 'settled',
+                settled_at = CURRENT_TIMESTAMP,
+                last_error_code = NULL,
+                last_error_message = NULL
+            WHERE id = ?
+              AND status = 'settling'
+              AND settled_at IS NULL
+        `, [obligation.id]);
+
+        if (obligationUpdated.affectedRows !== 1) {
+            throw new Error(
+                "completion_obligation_update_failed"
+            );
+        }
+
+        const [engagementDeleted] = await conn.query(`
+            DELETE FROM author_reviewer_blacklist
+            WHERE id = ?
+              AND author_id = ?
+              AND reviewer_id = ?
+              AND submission_id = ?
+              AND status = 'active'
+              AND is_permanent = 0
+        `, [
+            contract.blacklist_id,
+            authorId,
+            contract.reviewer_id,
+            contract.submission_id
+        ]);
+
+        if (engagementDeleted.affectedRows !== 1) {
+            throw new Error(
+                "completion_engagement_release_failed"
+            );
+        }
+
+        return result(false);
+    }
+
     async function recordBroadcastAcknowledgement(
         conn,
         reservation,
@@ -2374,13 +3490,17 @@ export function createSettlementRepository(db) {
         insertObligation,
         getObligationByContract,
         authorizeSettlement,
+        getSettlementExecutionState,
+        reserveExecutionPayment,
         reserveSigner,
         requireOwnedSigner,
         renewSignerLease,
+        relinquishSignerLease,
         persistSignedTransaction,
         getPersistedTransaction,
         recordBroadcastAcknowledgement,
         completeFinalizedPayment,
-        reconcilePaymentCompletion
+        reconcilePaymentCompletion,
+        completeSettlementObligation
     });
 }
