@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import {
+    requireDurableClearance,
+    requireCandidateEvidence
+} from './security-enforcement.js';
 
 /**
  * Alexandria Review publication repository.
@@ -22,6 +26,7 @@ export function createPublicationRepository(db) {
         const connection = await pool.getConnection();
 
         let transactionStarted = false;
+        let commitAttempted = false;
         let discardConnection = false;
 
         try {
@@ -30,12 +35,27 @@ export function createPublicationRepository(db) {
 
             const result = await operation(connection);
 
+            commitAttempted = true;
             await connection.commit();
             transactionStarted = false;
 
             return result;
 
         } catch (error) {
+            if (commitAttempted) {
+                discardConnection = true;
+
+                const uncertain = new Error(
+                    'publication_commit_outcome_unknown',
+                    { cause: error }
+                );
+
+                uncertain.code =
+                    'PUBLICATION_COMMIT_OUTCOME_UNKNOWN';
+
+                throw uncertain;
+            }
+
             if (transactionStarted) {
                 try {
                     await connection.rollback();
@@ -256,8 +276,23 @@ export function createPublicationRepository(db) {
                 };
             }
 
+            // Confirmed publication belongs to the
+            // independent settlement execution phase.
+
+            if (
+                job.status === 'published' ||
+                job.status === 'settled' ||
+                job.milestone === 'publication_verified' ||
+                job.milestone === 'settlement_completed'
+            ) {
+                return {
+                    acquired: false,
+                    reason: 'publication_already_confirmed'
+                };
+            }
+
             if (!['queued', 'retry_pending', 'running',
-                  'scheduled', 'published'].includes(job.status)) {
+                  'scheduled'].includes(job.status)) {
                 return {
                     acquired: false,
                     reason: 'status_not_executable'
@@ -459,6 +494,10 @@ export function createPublicationRepository(db) {
         return withTransaction(async connection => {
             const job = await requireOwnedJob(
                 connection, jobId, token
+            );
+
+            await requireDurableClearance(
+                connection, job
             );
 
             const currentIndex = milestoneSequence.indexOf(
@@ -778,10 +817,7 @@ export function createPublicationRepository(db) {
                 connection, jobId, token
             );
 
-            if (![
-                'issue_assigned',
-                'publication_verified'
-            ].includes(job.milestone)) {
+            if (job.milestone !== 'issue_assigned') {
                 throw new Error(
                     'Publication verification attempted out of sequence'
                 );
@@ -808,27 +844,14 @@ export function createPublicationRepository(db) {
                 }
             }
 
-            if (job.package_sha256 !== sha256) {
-                throw new Error('Published PDF checksum mismatch');
-            }
+            const candidate =
+                await requireDurableClearance(
+                    connection, job
+                );
 
-            if (String(job.package_bytes) !== String(bytes)) {
-                throw new Error('Published PDF byte count mismatch');
-            }
-
-            if (job.milestone === 'publication_verified') {
-                if (!job.publication_verified_at) {
-                    throw new Error(
-                        'Incomplete persisted publication confirmation'
-                    );
-                }
-
-                return {
-                    confirmed: true,
-                    advanced: false,
-                    job
-                };
-            }
+            requireCandidateEvidence(
+                candidate, { sha256, bytes }
+            );
 
             const [result] = await connection.execute(
                 `UPDATE publication_jobs
@@ -899,6 +922,187 @@ export function createPublicationRepository(db) {
         });
     }
 
+
+    async function recordSettlementCompletion(contractId) {
+        if (
+            !Number.isSafeInteger(contractId) ||
+            contractId <= 0
+        ) {
+            throw new Error('Invalid settlement contract identifier');
+        }
+
+        return withTransaction(async connection => {
+            // Preserve contract-before-obligation locking.
+            // This method performs no financial writes.
+
+            const [contracts] = await connection.execute(
+                `SELECT id,
+                        selected_journal_id,
+                        submission_id,
+                        contract_status,
+                        settlement_status,
+                        escrow_locked,
+                        fulfilled_at
+                 FROM author_reviewer_contracts
+                 WHERE id = ?
+                 FOR UPDATE`,
+                [contractId]
+            );
+
+            if (contracts.length !== 1) {
+                throw new Error('Settlement contract not found');
+            }
+
+            const contract = contracts[0];
+
+            if (
+                contract.contract_status !== 'fulfilled' ||
+                contract.settlement_status !== 'complete' ||
+                Number(contract.escrow_locked) !== 0 ||
+                !contract.fulfilled_at
+            ) {
+                throw new Error('Contract settlement not completed');
+            }
+
+            const [obligations] = await connection.execute(
+                `SELECT id,
+                        journal_id,
+                        status,
+                        settled_at
+                 FROM settlement_obligations
+                 WHERE contract_id = ?
+                 FOR UPDATE`,
+                [contractId]
+            );
+
+            if (
+                obligations.length !== 1 ||
+                obligations[0].status !== 'settled' ||
+                !obligations[0].settled_at
+            ) {
+                throw new Error('Settlement obligation not completed');
+            }
+
+            const obligation = obligations[0];
+
+            const [jobs] = await connection.execute(
+                `SELECT *
+                 FROM publication_jobs
+                 WHERE contract_id = ?
+                 FOR UPDATE`,
+                [contractId]
+            );
+
+            if (jobs.length !== 1) {
+                throw new Error('Publication job not found');
+            }
+
+            const job = jobs[0];
+
+            if (
+                String(job.journal_id) !==
+                    String(contract.selected_journal_id) ||
+                String(job.journal_id) !==
+                    String(obligation.journal_id) ||
+                String(job.ar_submission_id) !==
+                    String(contract.submission_id)
+            ) {
+                throw new Error('Publication settlement identity mismatch');
+            }
+
+            if (
+                !job.publication_verified_at ||
+                !job.remote_published_at ||
+                !job.remote_publication_url ||
+                job.lock_token !== null ||
+                job.lock_expires_at !== null
+            ) {
+                throw new Error('Incomplete publication confirmation');
+            }
+
+            if (
+                job.status === 'settled' &&
+                job.milestone === 'settlement_completed'
+            ) {
+                if (!job.settlement_completed_at) {
+                    throw new Error(
+                        'Incomplete persisted settlement completion'
+                    );
+                }
+
+                return {
+                    completed: true,
+                    advanced: false,
+                    job
+                };
+            }
+
+            if (
+                job.status !== 'published' ||
+                job.milestone !== 'publication_verified' ||
+                job.settlement_completed_at !== null
+            ) {
+                throw new Error(
+                    'Invalid publication settlement transition'
+                );
+            }
+
+            const [result] = await connection.execute(
+                `UPDATE publication_jobs
+                 SET status = 'settled',
+                     milestone = 'settlement_completed',
+                     settlement_completed_at = UTC_TIMESTAMP(),
+                     last_error_code = NULL,
+                     last_error_message = NULL,
+                     next_attempt_at = NULL
+                 WHERE id = ?
+                   AND status = 'published'
+                   AND milestone = 'publication_verified'
+                   AND settlement_completed_at IS NULL
+                   AND lock_token IS NULL
+                   AND lock_expires_at IS NULL`,
+                [job.id]
+            );
+
+            if (result.affectedRows !== 1) {
+                throw new Error(
+                    'Publication settlement completion update failed'
+                );
+            }
+
+            await connection.execute(
+                `INSERT INTO publication_job_events (
+                    publication_job_id,
+                    event_type,
+                    milestone,
+                    attempt_number,
+                    event_data
+                ) VALUES (?, ?, ?, ?, ?)`,
+                [
+                    job.id,
+                    'settlement_completed',
+                    'settlement_completed',
+                    job.attempt_count,
+                    JSON.stringify({
+                        contractId: String(contractId),
+                        obligationId: String(obligation.id)
+                    })
+                ]
+            );
+
+            const [updated] = await connection.execute(
+                'SELECT * FROM publication_jobs WHERE id = ?',
+                [job.id]
+            );
+
+            return {
+                completed: true,
+                advanced: true,
+                job: updated[0]
+            };
+        });
+    }
+
     return Object.freeze({
         withTransaction,
         getJobById,
@@ -908,6 +1112,7 @@ export function createPublicationRepository(db) {
         renewLock,
         recordMilestone,
         suspendJob,
-        confirmPublication
+        confirmPublication,
+        recordSettlementCompletion
     });
 }

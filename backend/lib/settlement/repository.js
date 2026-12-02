@@ -1,3 +1,7 @@
+import {
+    requireConfirmedCandidate
+} from '../publication/security-enforcement.js';
+
 import { ethToWeiExact, weiToEthExact } from "./ledger.js";
 import { insertFinalizedLedgerPayment } from "./ledger-persistence.js";
 import { validateSignedTransaction } from "./transactions.js";
@@ -669,6 +673,30 @@ export function createSettlementRepository(db) {
         ) {
             throw new Error("publication_not_verified");
         }
+
+        const securityJobId = Number(job.id);
+        const securityPackageBytes = Number(job.package_bytes);
+
+        if (
+            !Number.isSafeInteger(securityJobId) ||
+            securityJobId <= 0 ||
+            String(securityJobId) !== String(job.id) ||
+            !Number.isSafeInteger(securityPackageBytes) ||
+            securityPackageBytes <= 0 ||
+            securityPackageBytes > 32 * 1024 * 1024 ||
+            String(securityPackageBytes) !== String(job.package_bytes)
+        ) {
+            throw new Error("invalid_publication_security_identity");
+        }
+
+        await requireConfirmedCandidate(
+            conn,
+            {
+                ...job,
+                id: securityJobId,
+                package_bytes: securityPackageBytes
+            }
+        );
 
         const url = new URL(job.remote_publication_url);
 
