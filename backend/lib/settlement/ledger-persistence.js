@@ -135,7 +135,7 @@ export async function insertFinalizedLedgerPayment(
             running_available_eth
         FROM author_escrow_transactions
         WHERE author_id = ?
-        ORDER BY id DESC
+        ORDER BY author_escrow_transactions.id DESC
         LIMIT 1
         FOR UPDATE
     `, [authorId]);

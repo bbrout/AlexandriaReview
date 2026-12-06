@@ -1,6 +1,11 @@
+
+import {
+    ensureWalletIdentity,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 import React, { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { apiJson, API_BASE } from "@/lib/api";
+import { apiJson, api, API_BASE } from "@/lib/api";
 
 export default function ReviewerFinalReviewPage() {
   const navigate = useNavigate();
@@ -15,6 +20,9 @@ export default function ReviewerFinalReviewPage() {
   const [reviewText, setReviewText] = useState("");
   const [saving, setSaving] = useState(false);
   const [submitResult, setSubmitResult] = useState(null);
+  const [submissionUncertain, setSubmissionUncertain] = useState(false);
+  const submissionInProgress = React.useRef(false);
+  const authenticatedWallet = React.useRef("");
 
   const [trace, setTrace] = useState({
     apiBaseAtRuntime: API_BASE || "(empty)",
@@ -33,6 +41,9 @@ export default function ReviewerFinalReviewPage() {
           navigate("/", { replace: true });
           return;
         }
+
+        await ensureWalletIdentity("reviewer", wallet);
+        authenticatedWallet.current = wallet.toLowerCase();
 
         const { ok, status, json } = await apiJson(
           `/api/reviewer/reviews/${contractId}/final-review/context?wallet=${encodeURIComponent(wallet)}`
@@ -64,8 +75,9 @@ export default function ReviewerFinalReviewPage() {
   const events = context?.events || [];
 
 const submitFinalReview = async () => {
+  if (submissionInProgress.current || submitResult || submissionUncertain) return;
+
   setErr("");
-  setSubmitResult(null);
 
   if (!decision) {
     setErr("Select acceptable or unacceptable.");
@@ -78,12 +90,28 @@ const submitFinalReview = async () => {
   }
 
   try {
+    submissionInProgress.current = true;
     setSaving(true);
 
     const wallet = (sessionStorage.getItem("wallet") || "").trim();
 
-    const resp = await fetch(
-      `${API_BASE}/api/reviewer/reviews/${contractId}/final-review`,
+    if (
+      !authenticatedWallet.current ||
+      wallet.toLowerCase() !== authenticatedWallet.current
+    ) {
+      setErr("The connected wallet does not match this review session.");
+      return;
+    }
+
+    try {
+      await ensureWalletIdentity("reviewer", wallet);
+    } catch (error) {
+      setErr(error?.message || "Wallet authentication failed.");
+      return;
+    }
+
+    const resp = await api(
+      `/api/reviewer/reviews/${contractId}/final-review`,
       {
         method: "POST",
         headers: {
@@ -100,15 +128,28 @@ const submitFinalReview = async () => {
     const json = await resp.json().catch(() => ({}));
 
     if (!resp.ok || !json?.ok) {
-      setErr(json?.detail || json?.error || `Final review failed. Status ${resp.status}`);
+      if (resp.status >= 500 || resp.ok) {
+        setSubmissionUncertain(true);
+        setErr(
+          "The submission outcome could not be confirmed. " +
+          "Do not submit another final review until its status has been checked."
+        );
+      } else {
+        setErr(json?.detail || json?.error || `Final review failed. Status ${resp.status}`);
+      }
       return;
     }
 
     setSubmitResult(json);
   } catch (e) {
     console.error("submitFinalReview error:", e);
-    setErr("Server error submitting final review.");
+    setSubmissionUncertain(true);
+    setErr(
+      "The server response was interrupted. Your review may have been received. " +
+      "Do not resubmit until its status has been checked."
+    );
   } finally {
+    submissionInProgress.current = false;
     setSaving(false);
   }
 };
@@ -137,7 +178,7 @@ const submitFinalReview = async () => {
 
         {loading ? (
           <p>Loading final review context...</p>
-        ) : err ? (
+        ) : err && !context ? (
           <div className="rounded-xl border border-red-400 bg-red-100 text-red-800 p-4">
             {err}
           </div>
@@ -204,6 +245,7 @@ const submitFinalReview = async () => {
                 </label>
                 <select
                   value={decision}
+                  disabled={saving || !!submitResult || submissionUncertain}
                   onChange={(e) => setDecision(e.target.value)}
                   className="w-full border rounded p-2 bg-white"
                 >
@@ -219,6 +261,7 @@ const submitFinalReview = async () => {
                 </label>
                 <textarea
                   value={reviewText}
+                  disabled={saving || !!submitResult || submissionUncertain}
                   onChange={(e) => setReviewText(e.target.value)}
                   rows={16}
                   className="w-full border rounded p-3 font-mono text-sm"
@@ -228,14 +271,49 @@ const submitFinalReview = async () => {
 
               <button
                 onClick={submitFinalReview}
-                disabled={!decision || !reviewText.trim() || saving}
+                disabled={
+                  !decision || !reviewText.trim() || saving ||
+                  !!submitResult || submissionUncertain
+                }
                 className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
               >
-                {saving ? "Submitting Final Review..." : "Submit Final Review"}
+                {saving
+                  ? "Submitting Final Review..."
+                  : submitResult
+                    ? "Final Review Submitted"
+                    : submissionUncertain
+                      ? "Submission Status Unconfirmed"
+                      : "Submit Final Review"}
               </button>
+              {err && (
+                <div role="alert" className="mt-4 rounded border border-red-400 bg-red-100 p-3 text-sm">
+                  {err}
+                </div>
+              )}
+
               {submitResult && (
                 <div className="mt-4 rounded border border-green-400 bg-green-100 p-3 text-sm">
-                  <p><strong>Final review submitted.</strong></p>
+                  <p><strong>Final review successfully recorded.</strong></p>
+                  <p className="mt-2">
+                    Your review has been recorded and queued for journal delivery.
+                    No further review submission is required.
+                  </p>
+                  <p className="mt-2">
+                    Journal publication and financial settlement are processed
+                    separately. This acknowledgement does not confirm publication
+                    or payment.
+                  </p>
+                  {submitResult.publication_job_id && (
+                    <p className="mt-2">
+                      Publication reference: #{submitResult.publication_job_id}
+                    </p>
+                  )}
+                  <button
+                    onClick={() => navigate("/reviewer/reviews")}
+                    className="mt-3 px-4 py-2 rounded bg-gray-200 hover:bg-gray-300"
+                  >
+                    Return to Manage Reviews
+                  </button>
                   {DEBUG && (
                     <pre className="mt-2 text-xs overflow-auto whitespace-pre-wrap">
                       {JSON.stringify(submitResult, null, 2)}

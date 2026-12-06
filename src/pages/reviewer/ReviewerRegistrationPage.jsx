@@ -1,3 +1,4 @@
+import { ensureRegistrationPossession } from "@/lib/wallet-auth";
 // src/pages/reviewer/ReviewerRegistrationPage.jsx
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -182,6 +183,10 @@ export default function ReviewerRegistrationPage() {
     }
 
     try {
+      await ensureRegistrationPossession(
+        "reviewer", walletAddress
+      );
+
       const { ok, status, json } = await apiJson(url);
       if (DEBUG) setOrcidResp({ ok, status, json });
       if (!ok || !json?.url) {
@@ -435,6 +440,10 @@ useEffect(() => {
             }
 
             try {
+              await ensureRegistrationPossession(
+                "reviewer", walletAddress
+              );
+
               const { ok, json } = await apiJson(
                 "/api/reviewer/email/request-verification",
                 {

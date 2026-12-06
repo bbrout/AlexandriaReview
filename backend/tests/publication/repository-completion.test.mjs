@@ -34,7 +34,18 @@ async function ready() {
         published: true,
         publishedAt: "2025-01-01T12:00:00Z",
         publicationUrl:
-            "https://journal.example.org/article/view/101"
+            "https://journal.example.org/article/view/101/version/201",
+
+        publicProof: {
+            verified: true,
+            published: true,
+            publicationUrl:
+                "https://journal.example.org/article/view/101/version/201",
+            downloadUrl:
+                "https://journal.example.org/article/download/101/version/201/401",
+            sha256: f.input.packageSha256,
+            bytes: f.input.packageBytes
+        }
     };
 
     return {
@@ -120,7 +131,76 @@ await test("Valid publication confirmation committed", async () => {
     assert.equal(event.milestone, "publication_verified");
     assert.equal(event.event_data.sha256, f.evidence.sha256);
     assert.equal(event.event_data.bytes, f.evidence.bytes);
+
+    assert.equal(event.event_data.publicProofVersion, 1);
+
+    assert.deepEqual(
+        event.event_data.publicProof,
+        f.evidence.publicProof
+    );
 });
+
+for (const [name, mutate, pattern] of [
+    [
+        "Missing public proof",
+        evidence => delete evidence.publicProof,
+        /public_proof_not_verified/
+    ],
+    [
+        "Null public proof",
+        evidence => evidence.publicProof = null,
+        /public_proof_not_verified/
+    ],
+    [
+        "Unverified public proof",
+        evidence => evidence.publicProof.verified = false,
+        /public_proof_not_verified/
+    ],
+    [
+        "Unpublished public proof",
+        evidence => evidence.publicProof.published = false,
+        /public_proof_not_verified/
+    ],
+    [
+        "Wrong public checksum",
+        evidence => evidence.publicProof.sha256 =
+            "0".repeat(64),
+        /public_proof_checksum_mismatch/
+    ],
+    [
+        "Wrong public size",
+        evidence => evidence.publicProof.bytes += 1,
+        /public_proof_size_mismatch/
+    ],
+    [
+        "Wrong public origin",
+        evidence => evidence.publicProof.downloadUrl =
+            "https://incorrect.example.org/article/download/101/version/201/401",
+        /public_proof_origin_mismatch/
+    ],
+    [
+        "Wrong public galley",
+        evidence => evidence.publicProof.downloadUrl =
+            "https://journal.example.org/article/download/101/version/201/999",
+        /public_proof_download_identity_mismatch/
+    ]
+]) {
+    await test(name + " prevents confirmation", async () => {
+        const f = await ready();
+
+        const evidence = structuredClone(f.evidence);
+
+        mutate(evidence);
+
+        await unchanged(
+            f,
+            () => f.repository.confirmPublication(
+                1, f.token, evidence
+            ),
+            pattern
+        );
+    });
+}
 
 await test("Publication confirmation cannot be replayed by stale worker", async () => {
     const f = await published();

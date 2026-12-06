@@ -1,3 +1,8 @@
+
+import {
+    ensureWalletIdentity,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 import React, { useState } from "react";
 import { apiJson } from "@/lib/api";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -49,6 +54,8 @@ export default function ReviewerRequestRevisionPage() {
         navigate("/", { replace: true });
         return;
       }
+
+      await ensureWalletIdentity("reviewer", wallet);
 
       const { ok, status, json } = await apiJson(
         `/api/reviewer/reviews/${contractId}/request-revision`,

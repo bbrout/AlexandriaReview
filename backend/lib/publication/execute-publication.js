@@ -1,3 +1,10 @@
+import {
+    classifyPublicationFailure
+} from './failure-classification.js';
+
+import { completePublication } from './complete-publication.js';
+import { verifyPublicPackage } from './verify-public-package.js';
+
 function require(condition, code) {
     if (!condition) {
         throw Object.assign(
@@ -60,7 +67,8 @@ export function createPublicationExecutor({
         metadata,
         sectionId,
         locale,
-        genreId
+        genreId,
+        completion = null
     } = {}) {
         require(
             Number.isSafeInteger(jobId) &&
@@ -84,6 +92,60 @@ export function createPublicationExecutor({
             locale.length > 0,
             'invalid_publication_metadata'
         );
+
+        if (completion !== null) {
+            require(
+                completion &&
+                Array.isArray(completion.contributors) &&
+                completion.contributors.length > 0 &&
+                positiveId(completion.userGroupId) &&
+                positiveId(completion.remoteIssueId) &&
+                ['continuous', 'issue'].includes(
+                    completion.publishMode
+                ) &&
+                typeof completion.baseUrl === 'string' &&
+                typeof repository.confirmPublication ===
+                    'function',
+                'invalid_publication_completion_configuration'
+            );
+
+            require(
+                Number(metadata.sectionId) ===
+                    Number(sectionId),
+                'publication_section_configuration_conflict'
+            );
+
+            for (const method of [
+                'deliverContributors',
+                'verifyContributors',
+                'readSubmissionFileChecksum',
+                'readEditorialState',
+                'submitSubmission',
+                'promoteToCopyediting',
+                'acceptExternalReview',
+                'promoteToProduction',
+                'sendToProduction',
+                'createGalley',
+                'assignIssue',
+                'publishPublication',
+                'verifyPublication'
+            ]) {
+                require(
+                    typeof adapter[method] === 'function',
+                    'publication_completion_adapter_missing'
+                );
+            }
+
+            for (const method of [
+                'deliverGalleyFile',
+                'verifyGalleyFile'
+            ]) {
+                require(
+                    typeof gateway[method] === 'function',
+                    'publication_completion_gateway_missing'
+                );
+            }
+        }
 
         // A ten-minute lease accommodates the bounded
         // preparation process and journal operations.
@@ -305,8 +367,88 @@ export function createPublicationExecutor({
                 );
             }
 
-            // Temporary boundary until native editorial
-            // progression is integrated.
+            if (completion !== null) {
+                const result = await completePublication({
+                    repository,
+                    gateway,
+                    adapter,
+                    jobId,
+                    token,
+                    candidate: security.candidate,
+                    getJob: () => job,
+                    renew,
+                    advance,
+                    contributors: completion.contributors,
+                    locale,
+                    userGroupId: completion.userGroupId,
+                    genreId,
+                    galleyLabel:
+                        completion.galleyLabel || 'PDF',
+                    remoteIssueId:
+                        String(completion.remoteIssueId),
+                    publishMode: completion.publishMode
+                });
+
+                if (result.status === 'scheduled') {
+                    return result;
+                }
+
+                require(
+                    result.status ===
+                        'publication_readback_verified',
+                    'publication_completion_not_verified'
+                );
+
+                await renew();
+
+                const publicProof =
+                    await verifyPublicPackage({
+                        baseUrl: completion.baseUrl,
+                        evidence: result.evidence
+                    });
+
+                require(
+                    publicProof.verified === true &&
+                    publicProof.sha256 ===
+                        security.candidate.sha256 &&
+                    publicProof.bytes ===
+                        security.candidate.bytes,
+                    'public_package_not_verified'
+                );
+
+                await renew();
+
+                const confirmed =
+                    await repository.confirmPublication(
+                        jobId,
+                        token,
+                        {
+                            ...result.evidence,
+                            publicProof
+                        }
+                    );
+
+                require(
+                    confirmed?.confirmed === true &&
+                    String(confirmed.job?.id) ===
+                        String(jobId) &&
+                    confirmed.job?.status === 'published' &&
+                    confirmed.job?.milestone ===
+                        'publication_verified',
+                    'publication_confirmation_not_persisted'
+                );
+
+                return Object.freeze({
+                    status: 'published',
+                    jobId,
+                    milestone: 'publication_verified',
+                    evidence: result.evidence,
+                    publicProof
+                });
+            }
+
+            // Compatibility boundary for callers that
+            // have not supplied completion configuration.
             await renew();
 
             await repository.suspendJob(
@@ -334,10 +476,10 @@ export function createPublicationExecutor({
             //
             // Never repeat a transaction with an
             // uncertain commit outcome.
-            if (
-                error.code ===
-                    'PUBLICATION_COMMIT_OUTCOME_UNKNOWN'
-            ) {
+            const failure =
+                classifyPublicationFailure(error);
+
+            if (failure.action === 'preserve') {
                 throw error;
             }
 
@@ -351,13 +493,7 @@ export function createPublicationExecutor({
                     await repository.suspendJob(
                         jobId,
                         token,
-                        {
-                            status: 'blocked',
-                            errorCode:
-                                'publication_execution_interrupted',
-                            errorMessage:
-                                'Publication requires reconciliation'
-                        }
+                        failure.suspension
                     );
                 }
             } catch {

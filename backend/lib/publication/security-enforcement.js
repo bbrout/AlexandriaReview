@@ -1,4 +1,8 @@
 import {
+    validatePublicProof
+} from './public-proof.js';
+
+import {
     requireClearedCandidate
 } from './security-clearance.js';
 
@@ -104,6 +108,39 @@ export async function requireConfirmedCandidate(
         Number.isFinite(Date.parse(evidence.publishedAt)) &&
         Date.parse(evidence.publishedAt) <= Date.now(),
         'invalid_confirmation_publication_date'
+    );
+
+    require(
+        evidence.publicProofVersion === 1 &&
+        evidence.publicProof,
+        'publication_public_proof_missing'
+    );
+
+    validatePublicProof(
+        evidence.publicProof,
+        evidence
+    );
+
+    const recordedValue = job.remote_published_at;
+
+    const recordedDate =
+        recordedValue instanceof Date
+            ? recordedValue.getTime()
+            : typeof recordedValue === 'string' &&
+              /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/
+                  .test(recordedValue)
+                ? Date.parse(
+                    recordedValue.replace(' ', 'T') + 'Z'
+                )
+                : NaN;
+
+    require(
+        Number.isFinite(recordedDate) &&
+        Math.floor(recordedDate / 1000) ===
+            Math.floor(
+                Date.parse(evidence.publishedAt) / 1000
+            ),
+        'publication_confirmation_date_mismatch'
     );
 
     return candidate;

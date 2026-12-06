@@ -1,9 +1,14 @@
+import { requireTrustedOrigin } from "../lib/services/wallet-authorization.js";
 // backend/routes/authorTermsRoutes.js
 import express from "express";
 
 const ZERO_ETH = "0.000000000000000000";
 
-export default function authorTermsRoutes(db) {
+export default function authorTermsRoutes(db, deps = {}) {
+  const requireAuthor = deps.walletAuthorization.requireIdentity(
+    "author",
+    { walletFrom: req => req.params.wallet }
+  );
   const router = express.Router();
 
   const q = (sql, params = []) =>
@@ -19,13 +24,20 @@ export default function authorTermsRoutes(db) {
     return rows[0] || null;
   }
 
-  router.get("/api/author/terms/:wallet", async (req, res) => {
+  router.get("/api/author/terms/:wallet", requireAuthor, async (req, res) => {
     try {
       const wallet = String(req.params.wallet || "").toLowerCase().trim();
       const author = await getAuthorByWallet(wallet);
 
       if (!author) {
         return res.status(404).json({ success: false, message: "Author not found" });
+      }
+
+      if (String(author.id) !== String(req.walletIdentity.id)) {
+        return res.status(403).json({
+          success: false,
+          message: "Authenticated author mismatch"
+        });
       }
 
       let rows = await q(
@@ -64,13 +76,20 @@ export default function authorTermsRoutes(db) {
     }
   });
 
-  router.post("/api/author/terms/:wallet", async (req, res) => {
+  router.post("/api/author/terms/:wallet", requireTrustedOrigin, requireAuthor, async (req, res) => {
     try {
       const wallet = String(req.params.wallet || "").toLowerCase().trim();
       const author = await getAuthorByWallet(wallet);
 
       if (!author) {
         return res.status(404).json({ success: false, message: "Author not found" });
+      }
+
+      if (String(author.id) !== String(req.walletIdentity.id)) {
+        return res.status(403).json({
+          success: false,
+          message: "Authenticated author mismatch"
+        });
       }
 
       const {

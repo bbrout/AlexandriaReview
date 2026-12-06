@@ -1,3 +1,9 @@
+
+import {
+    ensureWalletIdentity,
+    ensureRegistrationPossession,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 // src/pages/author/AuthorLandingPage.jsx
 import React, { useEffect, useState, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -156,10 +162,8 @@ const checkAuthorExists = async (address) => {
       const data = await checkAuthorExists(address);
       await debugCheck(address);
 
-      if (data?.exists && (data?.orcidId || data?.orcid_id) && data?.emailVerified) {
-        navigate("/author-dashboard", { replace: true });
-        return;
-      }
+      // Dashboard entry is handled by the
+      // authenticated verified-record effect.
     } catch (err) {
       console.error("Wallet connection failed:", err);
     }
@@ -181,6 +185,8 @@ const startOrcid = async () => {
   localStorage.setItem("postOrcidReturn", "/author/landing");
 
   try {
+    await ensureRegistrationPossession("author", walletAddress);
+
     const { ok, json } = await apiJson(
       `/api/author/orcid/login?wallet=${encodeURIComponent(walletAddress)}`
     );
@@ -230,13 +236,33 @@ const startOrcid = async () => {
 
   // Only navigate when we have a confirmed DB record
   useEffect(() => {
+    let cancelled = false;
+
     if (walletConnected && confirmedFound && orcidId && emailVerified) {
-      sessionStorage.setItem("wallet", walletAddress || "");
-      localStorage.setItem("orcid_id", orcidId);
-      navigate("/author-dashboard", { replace: true });
+      (async () => {
+        try {
+          await ensureWalletIdentity("author", walletAddress);
+
+          if (cancelled) return;
+
+          sessionStorage.setItem("wallet", walletAddress);
+          localStorage.setItem("orcid_id", orcidId);
+
+          navigate("/author-dashboard", { replace: true });
+        } catch (error) {
+          if (!cancelled) {
+            setEmailErrorMsg(
+              error?.message ||
+              "Registered wallet authentication failed."
+            );
+          }
+        }
+      })();
     }
+
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [walletConnected, confirmedFound, orcidId, emailVerified]);
+  }, [walletConnected, walletAddress, confirmedFound, orcidId, emailVerified]);
 
   // If we returned from ORCID (callback set a flag), re-check once
   useEffect(() => {
@@ -432,6 +458,10 @@ useEffect(() => {
           }
 
           try {
+            await ensureRegistrationPossession(
+              "author", walletAddress
+            );
+
             const { ok, json } = await apiJson(
               "/api/author/email/request-verification",
               {

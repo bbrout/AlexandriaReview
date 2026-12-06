@@ -43,7 +43,7 @@ function fixture(kind = 'clean') {
         remote_galley_file_id: '401',
         remote_issue_id: '501',
         remote_publication_url:
-            'https://journal.example.org/article/101',
+            'https://journal.example.org/article/view/101/version/201',
         remote_published_at: '2026-11-01 12:00:00',
         publication_verified_at: '2026-11-01 12:01:00',
         package_sha256:
@@ -78,7 +78,19 @@ function fixture(kind = 'clean') {
         publicationUrl: job.remote_publication_url,
         publishedAt: '2026-11-01T12:00:00Z',
         sha256: normalized.candidate_sha256,
-        bytes: Number(normalized.candidate_bytes)
+        bytes: Number(normalized.candidate_bytes),
+
+        publicProofVersion: 1,
+
+        publicProof: {
+            verified: true,
+            published: true,
+            publicationUrl: job.remote_publication_url,
+            downloadUrl:
+                'https://journal.example.org/article/download/101/version/201/301',
+            sha256: normalized.candidate_sha256,
+            bytes: Number(normalized.candidate_bytes)
+        }
     };
 
     const state = {
@@ -470,6 +482,78 @@ for (const [field, value, pattern] of [
         f,
         pattern,
         'Rejected inconsistent confirmation ' + field
+    );
+}
+
+for (const [description, mutate, pattern] of [
+    [
+        'Missing public proof',
+        evidence => delete evidence.publicProof,
+        /publication_public_proof_missing/
+    ],
+    [
+        'Missing proof version',
+        evidence => delete evidence.publicProofVersion,
+        /publication_public_proof_missing/
+    ],
+    [
+        'Unsupported proof version',
+        evidence => evidence.publicProofVersion = 2,
+        /publication_public_proof_missing/
+    ],
+    [
+        'Unverified public proof',
+        evidence => evidence.publicProof.verified = false,
+        /public_proof/
+    ],
+    [
+        'Unpublished public proof',
+        evidence => evidence.publicProof.published = false,
+        /public_proof/
+    ],
+    [
+        'Incorrect public package checksum',
+        evidence => evidence.publicProof.sha256 =
+            '0'.repeat(64),
+        /public_proof/
+    ],
+    [
+        'Incorrect public package size',
+        evidence => evidence.publicProof.bytes += 1,
+        /public_proof/
+    ],
+    [
+        'Incorrect public download destination',
+        evidence => evidence.publicProof.downloadUrl =
+            'https://incorrect.example.org/article/download/101/version/201/301',
+        /public_proof/
+    ],
+    [
+        'Incorrect public galley identity',
+        evidence => evidence.publicProof.downloadUrl =
+            'https://journal.example.org/article/download/101/version/201/999',
+        /public_proof/
+    ],
+    [
+        'Inconsistent publication timestamp',
+        evidence => evidence.publishedAt =
+            '2026-11-01T11:59:00Z',
+        /publication_confirmation_date_mismatch/
+    ]
+]) {
+    const f = fixture();
+
+    const evidence = structuredClone(f.evidence);
+
+    mutate(evidence);
+
+    f.state.events[0].event_data =
+        JSON.stringify(evidence);
+
+    await reject(
+        f,
+        pattern,
+        description + ' rejected without financial writes'
     );
 }
 

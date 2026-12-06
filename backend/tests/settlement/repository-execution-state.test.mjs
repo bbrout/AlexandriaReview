@@ -1,3 +1,12 @@
+import fs from 'node:fs';
+
+import {
+    normalizeClearance
+} from '../../lib/publication/security-clearance.js';
+
+const stage = process.env.AR_SECURITY_TEST_STAGE ||
+    '/tmp/ar-pdf-security.eRN7T9';
+
 import assert from "node:assert/strict";
 
 import {
@@ -20,6 +29,7 @@ function fixture() {
         author_id: "14",
         reviewer_id: "16",
         journal_id: "7",
+        submission_id: "10",
         agreed_eth: "0.07000000",
         contract_status: "active",
         settlement_status: "not_started",
@@ -64,7 +74,86 @@ function fixture() {
         };
     }
 
+    const prepared = JSON.parse(
+        fs.readFileSync(
+            stage + '/clearance-' + 'clean' +
+            '-evidence.json',
+            'utf8'
+        )
+    );
+
+    const wallet = '0x' + '1'.repeat(40);
+
+    const job = {
+        id: '123',
+        contract_id: '6',
+        journal_id: '7',
+        submission_id: '10',
+        status: 'published',
+        milestone: 'publication_verified',
+        remote_submission_id: '101',
+        remote_publication_id: '201',
+        remote_galley_id: '301',
+        remote_galley_file_id: '401',
+        remote_issue_id: '501',
+        remote_publication_url:
+            'https://journal.example.org/article/view/101/version/201',
+        remote_published_at: '2026-11-01 12:00:00',
+        publication_verified_at: '2026-11-01 12:01:00',
+        package_sha256:
+            prepared.report.original.sha256,
+        package_bytes:
+            String(prepared.report.original.bytes)
+    };
+
+    const normalized = normalizeClearance(
+        {
+            ...job,
+            id: Number(job.id),
+            package_bytes: Number(job.package_bytes)
+        },
+        prepared
+    );
+
+    const clearance = {
+        publication_job_id: job.id,
+        ...normalized,
+        original_bytes: String(normalized.original_bytes),
+        candidate_bytes: String(normalized.candidate_bytes),
+        approved_by_reviewer_id: null,
+        approved_at: null
+    };
+
+    const evidence = {
+        submissionId: job.remote_submission_id,
+        publicationId: job.remote_publication_id,
+        galleyId: job.remote_galley_id,
+        issueId: job.remote_issue_id,
+        publicationUrl: job.remote_publication_url,
+        publishedAt: '2026-11-01T12:00:00Z',
+        sha256: normalized.candidate_sha256,
+        bytes: Number(normalized.candidate_bytes),
+
+        publicProofVersion: 1,
+
+        publicProof: {
+            verified: true,
+            published: true,
+            publicationUrl: job.remote_publication_url,
+            downloadUrl:
+                'https://journal.example.org/article/download/101/version/201/301',
+            sha256: normalized.candidate_sha256,
+            bytes: Number(normalized.candidate_bytes)
+        }
+    };
+
+
     const state = {
+        jobs: [job],
+        clearances: [clearance],
+        publicationEvents: [{
+            event_data: JSON.stringify(evidence)
+        }],
         contracts: [contract],
         obligations: [obligation],
         payments: [
@@ -89,6 +178,10 @@ function fixture() {
     };
 
     const conn = {
+        async execute(sql, params = []) {
+            return this.query(sql, params);
+        },
+
         async query(sql, params = []) {
             const q = sql.replace(/\s+/g, " ").trim();
 
@@ -205,6 +298,26 @@ function fixture() {
             )) {
                 assert.deepEqual(params, ["6"]);
                 rows = state.contracts;
+
+            } else if (q.includes(
+                "FROM publication_jobs"
+            )) {
+                assert.deepEqual(params, ["6"]);
+                rows = state.jobs;
+
+            } else if (q.includes(
+                "FROM publication_security_clearances"
+            )) {
+                assert.deepEqual(params, [123]);
+                rows = state.clearances;
+
+            } else if (q.includes(
+                "FROM publication_job_events"
+            )) {
+                assert.deepEqual(params, [123]);
+                assert.match(q, /publication_confirmed/);
+                assert.match(q, /publication_verified/);
+                rows = state.publicationEvents;
 
             } else if (q.includes(
                 "FROM settlement_obligations"
@@ -1751,6 +1864,161 @@ await test(
                 q => q.startsWith("SELECT ")
             )
         );
+    }
+);
+
+// Publication evidence must be enforced by the actual
+// guarded reservation path, not just by a standalone test.
+
+for (const [name, corrupt, expected] of [
+    [
+        "Missing publication",
+        f => { f.state.jobs = []; },
+        /payment_publication_missing/
+    ],
+    [
+        "Missing security clearance",
+        f => { f.state.clearances = []; },
+        /security_clearance_missing/
+    ],
+    [
+        "Missing publication confirmation",
+        f => { f.state.publicationEvents = []; },
+        /publication_confirmation_evidence_missing_or_duplicate/
+    ],
+    [
+        "Duplicate publication confirmation",
+        f => {
+            f.state.publicationEvents.push(
+                structuredClone(f.state.publicationEvents[0])
+            );
+        },
+        /publication_confirmation_evidence_missing_or_duplicate/
+    ],
+    [
+        "Corrupted publication checksum",
+        f => {
+            const event = JSON.parse(
+                f.state.publicationEvents[0].event_data
+            );
+
+            event.sha256 = "f".repeat(64);
+
+            f.state.publicationEvents[0].event_data =
+                JSON.stringify(event);
+        },
+        /published_candidate_checksum_mismatch/
+    ],
+    [
+        "Missing public proof",
+        f => {
+            const event = JSON.parse(
+                f.state.publicationEvents[0].event_data
+            );
+
+            delete event.publicProof;
+
+            f.state.publicationEvents[0].event_data =
+                JSON.stringify(event);
+        },
+        /publication_public_proof_missing/
+    ]
+]) {
+    await test(
+        name + " prevents new reservation",
+        async () => {
+            const f = fixture();
+
+            corrupt(f);
+
+            const before = financialSnapshot(f);
+
+            await assert.rejects(
+                f.reserve(),
+                expected
+            );
+
+            assert.deepEqual(
+                financialSnapshot(f),
+                before
+            );
+
+            assert.ok(
+                f.state.queries.every(
+                    q => q.startsWith("SELECT ")
+                )
+            );
+        }
+    );
+}
+
+await test(
+    "Existing signed transaction remains recoverable",
+    async () => {
+        const f = fixture();
+
+        f.executing(0, "signed");
+
+        f.state.clearances = [];
+        f.state.publicationEvents = [];
+
+        const before = structuredClone(f.state.attempts);
+
+        const result = await f.reserve({
+            expectedAction: "recover"
+        });
+
+        assert.equal(result.action, "reserved");
+
+        assert.equal(
+            result.reservation.recoveryRequired,
+            true
+        );
+
+        assert.deepEqual(f.state.attempts, before);
+    }
+);
+
+await test(
+    "Later journal payment requires publication evidence",
+    async () => {
+        const f = fixture();
+
+        f.paid(0);
+        f.state.clearances = [];
+
+        const before = financialSnapshot(f);
+
+        await assert.rejects(
+            f.reserve({
+                paymentId: "3"
+            }),
+            /security_clearance_missing/
+        );
+
+        assert.deepEqual(financialSnapshot(f), before);
+    }
+);
+
+await test(
+    "Later AR payment requires publication evidence",
+    async () => {
+        const f = fixture();
+
+        f.paid(0);
+        f.paid(1);
+        f.state.publicationEvents = [];
+
+        const before = financialSnapshot(f);
+
+        await assert.rejects(
+            f.reserve({
+                paymentId: "4"
+            }),
+            /publication_confirmation_evidence_missing_or_duplicate/
+        );
+
+        assert.deepEqual(financialSnapshot(f), before);
     }
 );
 

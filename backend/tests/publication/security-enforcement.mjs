@@ -50,7 +50,9 @@ function fixture(name) {
         remote_galley_id: '103',
         remote_issue_id: '104',
         remote_publication_url:
-            'https://journal.example.org/article/101'
+            'https://journal.example.org/article/view/101/version/102',
+        remote_published_at:
+            '2026-11-01 12:00:00'
     };
 
     const normalized = normalizeClearance(
@@ -72,7 +74,19 @@ function fixture(name) {
         publicationUrl: job.remote_publication_url,
         publishedAt: '2026-11-01T12:00:00Z',
         sha256: normalized.candidate_sha256,
-        bytes: normalized.candidate_bytes
+        bytes: normalized.candidate_bytes,
+
+        publicProofVersion: 1,
+
+        publicProof: {
+            verified: true,
+            published: true,
+            publicationUrl: job.remote_publication_url,
+            downloadUrl:
+                'https://journal.example.org/article/download/101/version/102/103',
+            sha256: normalized.candidate_sha256,
+            bytes: normalized.candidate_bytes
+        }
     };
 
     const state = {
@@ -288,6 +302,41 @@ for (const publishedAt of [
             clean.connection, clean.job
         ),
         'invalid_confirmation_publication_date'
+    );
+}
+
+for (const timestamp of [
+    '2026-11-01 12:00:00',
+    '2026-11-01 12:00:00.000000',
+    new Date('2026-11-01T12:00:00Z')
+]) {
+    const f = fixture('clean');
+
+    f.job.remote_published_at = timestamp;
+
+    check(
+        Boolean(await requireConfirmedCandidate(
+            f.connection, f.job
+        )),
+        'Valid UTC publication timestamp accepted'
+    );
+}
+
+for (const timestamp of [
+    null,
+    undefined,
+    'invalid',
+    '2026-11-01 11:59:00'
+]) {
+    const f = fixture('clean');
+
+    f.job.remote_published_at = timestamp;
+
+    await reject(
+        () => requireConfirmedCandidate(
+            f.connection, f.job
+        ),
+        'publication_confirmation_date_mismatch'
     );
 }
 

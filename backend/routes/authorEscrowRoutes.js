@@ -1,3 +1,4 @@
+import { requireTrustedOrigin } from "../lib/services/wallet-authorization.js";
 // backend/routes/authorEscrowRoutes.js
 import dotenv from "dotenv";
 import express from "express";
@@ -194,7 +195,7 @@ export async function verifySepoliaWithdrawal(txHash, authorWallet) {
   }
 }
 
-export default function authorEscrowRoutes(db) {
+export default function authorEscrowRoutes(db, deps = {}) {
   const router = express.Router();
 
   function getAuthorByWallet(wallet) {
@@ -330,7 +331,11 @@ export default function authorEscrowRoutes(db) {
     return { start: fmt(start), end: fmt(end) };
   }
 
-  router.get("/api/author/escrow/summary/:wallet", async (req, res) => {
+  router.get("/api/author/escrow/summary/:wallet",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.params.wallet
+    }),
+    async (req, res) => {
     try {
       const wallet = req.params.wallet?.trim();
 
@@ -383,7 +388,11 @@ export default function authorEscrowRoutes(db) {
     }
   });
 
-  router.get("/api/author/escrow/transactions/:wallet", async (req, res) => {
+  router.get("/api/author/escrow/transactions/:wallet",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.params.wallet
+    }),
+    async (req, res) => {
     try {
       const wallet = req.params.wallet?.trim();
       const period = (req.query.period || "current_month").trim();
@@ -457,7 +466,12 @@ export default function authorEscrowRoutes(db) {
     }
   });
 
-  router.post("/api/author/escrow/deposit-record", async (req, res) => {
+  router.post("/api/author/escrow/deposit-record",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.body?.wallet
+    }),
+    async (req, res) => {
     try {
       const {
         wallet,
@@ -618,7 +632,12 @@ dlog("gas_eth:", gas_eth);
     }
   });
 
-  router.post("/api/author/escrow/withdraw", async (req, res) => {
+  router.post("/api/author/escrow/withdraw",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.body?.wallet
+    }),
+    async (req, res) => {
     try {
       const { wallet, tx_hash } = req.body || {};
 

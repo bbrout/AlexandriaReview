@@ -1,3 +1,8 @@
+
+import {
+    ensureWalletIdentity,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 // src/pages/reviewer/ReviewerLandingPage.jsx
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
@@ -101,6 +106,7 @@ export default function ReviewerLandingPage() {
     try {
       const { ok, json, status } = await apiJson(`/api/check-reviewer/${walletAddress}`);
       if (ok && json?.exists && (json?.orcidId || json?.orcid_id)) {
+        await ensureWalletIdentity("reviewer", walletAddress);
         navigate("/reviewer-dashboard", { replace: true });
       } else if (status === 404 || !json?.exists) {
         setMsg("This wallet isn’t registered yet. Please register first.");
@@ -108,7 +114,10 @@ export default function ReviewerLandingPage() {
         setMsg("Couldn’t verify reviewer record. Try again.");
       }
     } catch (e) {
-      setMsg("Network error while checking reviewer record.");
+      setMsg(
+        e?.message ||
+        "Unable to authenticate the registered reviewer wallet."
+      );
       if (window.DEBUG) console.error("Reviewer check error:", e);
     }
   };

@@ -1,3 +1,25 @@
+import {
+    withSubmissionTransaction,
+    SubmissionCommitUnknown
+} from "../lib/services/submission-transaction.js";
+
+import {
+    requireTrustedOrigin
+} from "../lib/services/wallet-authorization.js";
+
+import {
+  removeSupersededFile
+} from '../lib/services/revision-cleanup.js';
+
+import {
+  createReviewLifecycle,
+  ReviewLifecycleError
+} from '../lib/services/review-lifecycle.js';
+
+import {
+  randomUUID as revisionUUID
+} from 'node:crypto';
+
 // backend/routes/authorSubmissionsRoutes.js
 import express from "express";
 import path from "node:path";
@@ -51,7 +73,12 @@ function isPdf(m) {
 function writeSimplePdf(filePath, title, bodyText) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 72 });
-    const stream = fs.createWriteStream(filePath);
+    const stream = fs.createWriteStream(filePath, {
+      flags: "wx",
+      mode: 0o640
+    });
+
+    doc.on("error", error => stream.destroy(error));
 
     stream.on("finish", resolve);
     stream.on("error", reject);
@@ -75,6 +102,7 @@ function writeSimplePdf(filePath, title, bodyText) {
 export default function authorSubmissionsRouter(db, deps = {}) {
   const { sendMail } = deps;
   const router = express.Router();
+  const reviewLifecycle = createReviewLifecycle({ db });
 
   const q = (sql, params = []) =>
     new Promise((resolve, reject) =>
@@ -86,7 +114,11 @@ export default function authorSubmissionsRouter(db, deps = {}) {
     limits: { fileSize: 25 * 1024 * 1024 }, // per file
   });
 
-  router.get("/list", async (req, res) => {
+  router.get("/list",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
     try {
       const wallet = String(req.query.wallet || "")
         .toLowerCase()
@@ -144,7 +176,12 @@ s.published_at,
   });
 
   // POST /api/author/submissions/delete/challenge
-  router.post("/delete/challenge", async (req, res) => {
+  router.post("/delete/challenge",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.body?.wallet
+    }),
+    async (req, res) => {
     try {
       const submissionId = Number(req.body?.submissionId);
       const wallet = String(req.body?.wallet || "").toLowerCase().trim();
@@ -208,7 +245,10 @@ s.published_at,
   });
 
   // POST /api/author/submissions/delete/verify
-  router.post("/delete/verify", async (req, res) => {
+  router.post("/delete/verify",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author"),
+    async (req, res) => {
     try {
       const challenge = req.session?.authorDeleteChallenge;
       const signature = req.body?.signature;
@@ -217,7 +257,12 @@ s.published_at,
       req.session.authorDeleteChallenge = null;
       req.session.authorDeleteVerified = null;
 
-      if (!challenge || Date.now() > challenge.expiresAt) {
+      if (
+          !challenge ||
+          Date.now() > challenge.expiresAt ||
+          String(challenge.authorId) !== String(req.walletIdentity.id) ||
+          challenge.wallet !== req.walletIdentity.wallet
+      ) {
         return res.status(403).json({
           ok: false,
           error: "challenge_missing_or_expired",
@@ -299,7 +344,10 @@ s.published_at,
   });
 
   // DELETE /api/author/submissions/:id
-  router.delete("/:id", async (req, res) => {
+  router.delete("/:id",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author"),
+    async (req, res) => {
     const submissionId = Number(req.params.id);
     const verified = req.session?.authorDeleteVerified;
 
@@ -315,6 +363,8 @@ s.published_at,
 
     if (
       !verified ||
+      String(verified.authorId) !== String(req.walletIdentity.id) ||
+      verified.wallet !== req.walletIdentity.wallet ||
       typeof verified.token !== "string" ||
       !/^[a-f0-9]{64}$/.test(verified.token) ||
       Number(verified.submissionId) !== submissionId ||
@@ -478,6 +528,8 @@ s.published_at,
 
   router.post(
     "/upload",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author"),
     upload.fields([
       { name: "paper", maxCount: 1 },
       { name: "abstract", maxCount: 1 },
@@ -496,6 +548,16 @@ s.published_at,
         const section_code = String(req.body.section_code || "").trim() || null;
         const title = String(req.body.title || "").trim();
         const author_names = String(req.body.author_names || "").trim();
+
+        if (
+            wallet !== req.walletIdentity.wallet ||
+            orcid_id !== req.walletIdentity.orcidId
+        ) {
+            return res.status(403).json({
+                ok: false,
+                error: "authenticated_identity_mismatch"
+            });
+        }
 
         if (!wallet || !orcid_id) {
           return res
@@ -537,17 +599,45 @@ s.published_at,
             .json({ ok: false, error: "abstract_too_large" });
         }
 
-        console.log("[UPLOAD] step 3: author lookup");
+        let createdDirectory = null;
+
+        const result = await withSubmissionTransaction(
+          db.promise(),
+          async connection => {
+
+        const q = async (sql, params = []) => {
+          const [rows] = await connection.query(sql, params);
+          return rows;
+        };
+
+        console.log("[UPLOAD] step 3: locked author lookup");
         const arows = await q(
-          `SELECT id, orcid_id, wallet FROM authors WHERE wallet = ? LIMIT 1`,
+          `SELECT id, orcid_id, wallet, email_verified
+         FROM authors
+         WHERE wallet = ?
+         LIMIT 1 FOR UPDATE`,
           [wallet]
         );
         if (!arows.length) {
-          return res.status(404).json({ ok: false, error: "author_not_found" });
+          return { status: 404, body: { ok: false, error: "author_not_found" } };
         }
         const author = arows[0];
-        if (String(author.orcid_id) !== orcid_id) {
-          return res.status(409).json({ ok: false, error: "orcid_mismatch" });
+
+        if (String(author.id) !== String(req.walletIdentity.id)) {
+            return {
+                status: 403,
+                body: {
+                    ok: false,
+                    error: "authenticated_author_mismatch"
+                }
+            };
+        }
+
+        if (
+            String(author.orcid_id) !== orcid_id ||
+            Number(author.email_verified) !== 1
+        ) {
+          return { status: 409, body: { ok: false, error: "orcid_mismatch" } };
         }
 
         // One submission per author for now
@@ -560,14 +650,17 @@ const existing = await q(
    FROM submissions
    WHERE author_id = ?
      AND status <> 'published'
-   LIMIT 1`,
+   LIMIT 1 FOR UPDATE`,
   [author.id]
 );
         if (existing.length) {
-          return res.status(409).json({
-            ok: false,
-            error: "submission_already_exists",
-          });
+          return {
+            status: 409,
+            body: {
+              ok: false,
+              error: "submission_already_exists"
+            }
+          };
         }
 
         console.log("[UPLOAD] step 4: insert submission row");
@@ -595,15 +688,29 @@ const existing = await q(
 
         const authorDir = path.join(UPLOAD_ROOT, "authors", String(author.id));
         const subDir = path.join(authorDir, "submissions", String(submissionId));
-        ensureDir(subDir);
+        const parentDir = path.dirname(subDir);
+
+        ensureDir(parentDir);
+
+        if (fs.realpathSync(parentDir) !== parentDir) {
+          throw new Error("noncanonical_submission_directory");
+        }
+
+        // Never overwrite an existing submission directory.
+        fs.mkdirSync(subDir, { mode: 0o750 });
+        createdDirectory = subDir;
 
         const paperPath = path.join(subDir, "submission.pdf");
         const abstractPath = path.join(subDir, "abstract.pdf");
         const titlePath = path.join(subDir, "title.pdf");
         const namesPath = path.join(subDir, "names.pdf");
 
-        fs.writeFileSync(paperPath, paper.buffer);
-        fs.writeFileSync(abstractPath, abs.buffer);
+        fs.writeFileSync(paperPath, paper.buffer, {
+          flag: "wx", mode: 0o640
+        });
+        fs.writeFileSync(abstractPath, abs.buffer, {
+          flag: "wx", mode: 0o640
+        });
         await writeSimplePdf(titlePath, "Submission Title", title);
         await writeSimplePdf(namesPath, "Author Names and Affiliations", author_names);
 
@@ -611,10 +718,40 @@ const existing = await q(
         // store relative paths (relative to UPLOAD_ROOT) so moves are possible later
         const rel = (p) => path.relative(UPLOAD_ROOT, p);
 
+        // Flush every file before committing its database reference.
+        for (const file of [
+          paperPath, abstractPath, titlePath, namesPath
+        ]) {
+          const fd = fs.openSync(file, "r");
+
+          try {
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+
+        // Persist directory entries, including newly created ancestors.
+        for (
+          let directory = subDir;
+          ;
+          directory = path.dirname(directory)
+        ) {
+          const fd = fs.openSync(directory, "r");
+
+          try {
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
+
+          if (directory === UPLOAD_ROOT) break;
+        }
+
         const titleStats = fs.statSync(titlePath);
         const namesStats = fs.statSync(namesPath);
 
-        await q(
+        const updated = await q(
           `UPDATE submissions
            SET paper_storage_path = ?,
                abstract_storage_path = ?,
@@ -651,19 +788,50 @@ const existing = await q(
           ]
         );
 
-        console.log("[UPLOAD] step 6: finished, sending response");
-        return res.json({
-          ok: true,
-          submission_id: submissionId,
-        });
+        if (updated.affectedRows !== 1) {
+          throw new Error("submission_metadata_update_failed");
+        }
+
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            submission_id: submissionId
+          }
+        };
+
+          },
+          async () => {
+            if (createdDirectory) {
+              fs.rmSync(createdDirectory, {
+                recursive: true,
+                force: true
+              });
+            }
+          }
+        );
+
+        return res.status(result.status).json(result.body);
       } catch (err) {
+        if (err instanceof SubmissionCommitUnknown) {
+          return res.status(503).json({
+            ok: false,
+            error: "submission_commit_outcome_unknown",
+            message: "Check your submissions before attempting another upload."
+          });
+        }
+
         console.error("[author/submissions/upload] error", err);
         return res.status(500).json({ ok: false, error: "server_error" });
       }
     }
   );
 
-router.get("/revisions/pending", async (req, res) => {
+router.get("/revisions/pending",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
 console.log("[REVISIONS] pending route entered");
   try {
     const wallet = String(req.query.wallet || "").trim();
@@ -729,13 +897,22 @@ console.log("[REVISIONS] pending rows =", rows.length);
   }
 });
 
-router.post(  "/revisions/upload",  upload.fields([
+router.post("/revisions/upload",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author"),
+    upload.fields([
     { name: "paper", maxCount: 1 },
     { name: "abstract", maxCount: 1 },
   ]),
   async (req, res) => {
     try {
       const wallet = String(req.body.wallet || "").trim();
+      if (wallet.toLowerCase() !== req.walletIdentity.wallet) {
+        return res.status(403).json({
+          ok: false,
+          error: "identity_wallet_mismatch"
+        });
+      }
       const contractId = Number(req.body.contract_id || 0);
 
       const paper = req.files?.paper?.[0] || null;
@@ -779,119 +956,153 @@ router.post(  "/revisions/upload",  upload.fields([
 
       const author = authors[0];
 
-      const rows = await q(
-        `SELECT
-           arc.id AS contract_id,
-           arc.author_id,
-           arc.reviewer_id,
-           arc.submission_id,
-           arc.current_revision,
-           arc.turnaround_days,
-           arc.reviewer_submission_token,
-           arc.reviewer_abstract_token,
-           s.paper_storage_path,
-           s.abstract_storage_path,
-           s.paper_original_name,
-           r.email AS reviewer_email,
-           r.nickname AS reviewer_nickname
-        FROM author_reviewer_contracts arc
-        JOIN submissions s
-          ON s.id = arc.submission_id
-       JOIN reviewers r
-         ON r.id = arc.reviewer_id
-       WHERE arc.id = ?
-         AND arc.author_id = ?
-         AND arc.contract_status = 'active'
-       LIMIT 1`,
-        [contractId, author.id]
-      );
 
-      if (!rows.length) {
-        return res.status(403).json({
-          ok: false,
-          error: "active_contract_not_found_for_author",
-        });
-      }
+      const result = await reviewLifecycle.mutate({
+        contractId,
+        actorRole: "author",
+        actorId: req.walletIdentity.id,
+        operation: "upload_revision"
+      }, async ({
+        connection,
+        contract,
+        submission,
+        transition
+      }) => {
+        const revisionNumber = transition.revisionNumber;
 
-      const c = rows[0];
-
-      const latestEvents = await q(
-        `SELECT id, event_type, revision_number
-         FROM author_reviewer_contract_events
-         WHERE contract_id = ?
-         ORDER BY id DESC
-         LIMIT 1`,
-        [contractId]
-      );
-
-      if (
-        !latestEvents.length ||
-        latestEvents[0].event_type !== "revision_requested"
-      ) {
-        return res.status(409).json({
-          ok: false,
-          error: "no_pending_revision_request",
-        });
-      }
-
-      const revisionNumber = Number(latestEvents[0].revision_number || c.current_revision || 0);
-
-      const subDir = path.dirname(absUploadPath(c.paper_storage_path));
-      ensureDir(subDir);
-
-      const updates = [];
-      const params = [];
-
-      if (paper) {
-        const paperPath = path.join(subDir, "submission.pdf");
-        fs.writeFileSync(paperPath, paper.buffer);
-
-        updates.push(
-          "paper_storage_path = ?",
-          "paper_original_name = ?",
-          "paper_mime = ?",
-          "paper_size_bytes = ?"
+        const [reviewers] = await connection.execute(
+          `SELECT email, nickname
+           FROM reviewers
+           WHERE id = ?`,
+          [contract.reviewer_id]
         );
 
-        params.push(
-          rel(paperPath),
-          paper.originalname,
-          paper.mimetype,
-          paper.size
-        );
-      }
+        if (reviewers.length !== 1) {
+          throw new ReviewLifecycleError(
+            "reviewer_not_found"
+          );
+        }
 
-      if (abs) {
-        const abstractPath = path.join(subDir, "abstract.pdf");
-        fs.writeFileSync(abstractPath, abs.buffer);
-
-        updates.push(
-          "abstract_storage_path = ?",
-          "abstract_original_name = ?",
-          "abstract_mime = ?",
-          "abstract_size_bytes = ?"
+        const subDir = path.dirname(
+          absUploadPath(submission.paper_storage_path)
         );
 
-        params.push(
-          rel(abstractPath),
-          abs.originalname,
-          abs.mimetype,
-          abs.size
+        const root = fs.realpathSync(UPLOAD_ROOT);
+        const actualDir = fs.realpathSync(subDir);
+
+        const expectedDir = path.join(
+          root,
+          "authors",
+          String(contract.author_id),
+          "submissions",
+          String(contract.submission_id)
         );
-      }
 
-      updates.push("updated_at = NOW()");
-      params.push(c.submission_id);
+        if (actualDir !== expectedDir) {
+          throw new ReviewLifecycleError(
+            "revision_storage_identity_mismatch"
+          );
+        }
 
-      await q(
-        `UPDATE submissions
-         SET ${updates.join(", ")}
-         WHERE id = ?`,
-        params
-      );
+        const updates = [];
+        const params = [];
+        const supersededFiles = [];
 
-      await q(
-        `INSERT INTO author_reviewer_contract_events
+        const files = [
+          ["paper", paper],
+          ["abstract", abs]
+        ];
+
+        for (const [kind, file] of files) {
+          if (!file) continue;
+
+          if (
+            !Buffer.isBuffer(file.buffer) ||
+            file.buffer.length !== file.size ||
+            file.buffer.length < 5 ||
+            file.buffer.subarray(0, 5).toString() !== "%PDF-"
+          ) {
+            throw new ReviewLifecycleError(
+              "invalid_revision_pdf",
+              400
+            );
+          }
+        }
+
+        const suffix = revisionUUID();
+
+        for (const [kind, file] of files) {
+          if (!file) continue;
+
+          const destination = path.join(
+            actualDir,
+            `${kind}-revision-${revisionNumber}-${suffix}.pdf`
+          );
+
+          const fd = fs.openSync(
+            destination,
+            "wx",
+            0o640
+          );
+
+          try {
+            fs.writeFileSync(fd, file.buffer);
+            fs.fsyncSync(fd);
+          } finally {
+            fs.closeSync(fd);
+          }
+
+          supersededFiles.push({
+            kind,
+            directory: actualDir,
+            previousPath: absUploadPath(
+              submission[`${kind}_storage_path`]
+            ),
+            replacementPath: destination
+          });
+
+          updates.push(
+            `${kind}_storage_path = ?`,
+            `${kind}_original_name = ?`,
+            `${kind}_mime = ?`,
+            `${kind}_size_bytes = ?`
+          );
+
+          params.push(
+            rel(destination),
+            file.originalname,
+            "application/pdf",
+            file.buffer.length
+          );
+        }
+
+        const dirFd = fs.openSync(actualDir, "r");
+
+        try {
+          fs.fsyncSync(dirFd);
+        } finally {
+          fs.closeSync(dirFd);
+        }
+
+        updates.push("updated_at = UTC_TIMESTAMP()");
+        params.push(contract.submission_id);
+
+        const [updatedSubmission] =
+          await connection.execute(
+            `UPDATE submissions
+             SET ${updates.join(", ")}
+             WHERE id = ?`,
+            params
+          );
+
+        if (updatedSubmission.affectedRows !== 1) {
+          throw new Error(
+            "revision_submission_update_failed"
+          );
+        }
+
+        const [event] = await connection.execute(
+          `INSERT INTO author_reviewer_contract_events
            (
              contract_id,
              actor_role,
@@ -899,24 +1110,90 @@ router.post(  "/revisions/upload",  upload.fields([
              revision_number,
              message
            )
-         VALUES (?, 'author', 'revision_uploaded', ?, ?)`,
-        [
-          contractId,
+           VALUES (?, 'author', 'revision_uploaded', ?, ?)`,
+          [
+            contractId,
+            revisionNumber,
+            "Author uploaded revised file(s)."
+          ]
+        );
+
+        if (event.affectedRows !== 1) {
+          throw new Error(
+            "revision_event_insert_failed"
+          );
+        }
+
+        const [updatedContract] =
+          await connection.execute(
+            `UPDATE author_reviewer_contracts
+             SET review_due_at = DATE_ADD(
+                   UTC_TIMESTAMP(),
+                   INTERVAL turnaround_days DAY
+                 ),
+                 updated_at = UTC_TIMESTAMP()
+             WHERE id = ?
+               AND contract_status = 'active'
+               AND review_outcome IS NULL
+               AND current_revision = ?`,
+            [contractId, revisionNumber]
+          );
+
+        if (updatedContract.affectedRows !== 1) {
+          throw new Error(
+            "revision_contract_update_failed"
+          );
+        }
+
+        const [dueRows] = await connection.execute(
+          `SELECT review_due_at
+           FROM author_reviewer_contracts
+           WHERE id = ?`,
+          [contractId]
+        );
+
+        return {
           revisionNumber,
-          "Author uploaded revised file(s).",
-        ]
-      );
+          supersededFiles,
+          reviewDueAt: dueRows[0]?.review_due_at || null,
+          c: {
+            ...contract,
+            reviewer_email: reviewers[0].email,
+            reviewer_nickname: reviewers[0].nickname,
+            paper_original_name:
+              paper?.originalname ||
+              submission.paper_original_name
+          }
+        };
+      });
 
+      const {
+        c,
+        revisionNumber,
+        reviewDueAt,
+        supersededFiles
+      } = result;
 
+      // Only reached after the revision transaction commits.
+      // Recheck authoritative file references before deleting.
 
-      await q(
-        `UPDATE author_reviewer_contracts
-         SET review_due_at = DATE_ADD(NOW(), INTERVAL turnaround_days DAY),
-             updated_at = NOW()
-         WHERE id = ?`,
-        [contractId]
-      );
+      try {
+        await reviewLifecycle.cleanupRevision({
+          contractId,
+          authorId: author.id,
+          supersededFiles,
+          removeFile: removeSupersededFile,
+          resolvePath: absUploadPath
+        });
+      } catch (cleanupError) {
+        console.error(
+          "Revision cleanup deferred",
+          contractId,
+          cleanupError.message
+        );
+      }
 
+try {
 if (typeof sendMail === "function" && c.reviewer_email) {
   const apiBase = process.env.API_BASE || "https://ar-api.alexandriareview.org";
 
@@ -926,15 +1203,7 @@ if (typeof sendMail === "function" && c.reviewer_email) {
   const abstractUrl =
     `${apiBase}/api/proposals/author-reviewer/reviewer/contract-abstract?token=${c.reviewer_abstract_token}`;
 
-  const dueRows = await q(
-    `SELECT review_due_at
-     FROM author_reviewer_contracts
-     WHERE id = ?
-     LIMIT 1`,
-    [contractId]
-  );
 
-  const reviewDueAt = dueRows[0]?.review_due_at || null;
 
   await sendMail(
     c.reviewer_email,
@@ -962,9 +1231,17 @@ if (typeof sendMail === "function" && c.reviewer_email) {
       "Alexandria Review",
     ].filter(Boolean).join("\n")
   );
+
+}
+} catch (notificationError) {
+  console.error(
+    "Author revision notification failed",
+    contractId,
+    notificationError.message
+  );
 }
 
-      return res.json({
+return res.json({
         ok: true,
         contract_id: contractId,
         revision_number: revisionNumber,
@@ -972,6 +1249,22 @@ if (typeof sendMail === "function" && c.reviewer_email) {
         uploaded_abstract: !!abs,
       });
     } catch (e) {
+
+      if (e instanceof ReviewLifecycleError) {
+        return res.status(e.status).json({
+          ok: false,
+          error: e.code
+        });
+      }
+
+      if (e.code === "PUBLICATION_COMMIT_OUTCOME_UNKNOWN") {
+        return res.status(503).json({
+          ok: false,
+          error: "revision_commit_outcome_unknown",
+          message: "Refresh the contract before retrying."
+        });
+      }
+
       console.error("POST /author/revisions/upload error:", e);
       return res.status(500).json({ ok: false, error: "server_error" });
     }

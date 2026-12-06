@@ -1,3 +1,9 @@
+import ContractStatusList from "@/components/ContractStatusList";
+
+import {
+    ensureWalletIdentity,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, API_BASE } from "@/lib/api";
@@ -18,6 +24,7 @@ export default function AuthorManageSubmissions() {
   });
   const [guardFailed, setGuardFailed] = useState(false);
   const [submissions, setSubmissions] = useState([]);
+  const [contractStatuses, setContractStatuses] = useState([]);
   const [submissionsError, setSubmissionsError] = useState(null);
   const [deleteCandidate, setDeleteCandidate] = useState(null);
   const [deleteVerifying, setDeleteVerifying] = useState(false);
@@ -58,6 +65,8 @@ export default function AuthorManageSubmissions() {
         setWallet(w);
         setOrcidLocal(ol);
 
+        await ensureWalletIdentity("author", w);
+
         const data = await checkAuthor(w);
 
         if (!data?.exists || !data?.orcid_id) {
@@ -74,6 +83,12 @@ export default function AuthorManageSubmissions() {
         }
         // Retrieve this author's submissions
         try {
+          const statuses = await getAuthenticatedContractStatus(
+            "author", w
+          );
+
+          if (!cancelled) setContractStatuses(statuses);
+
           const resp = await api(
             `/api/author/submissions/list?wallet=${encodeURIComponent(w)}`
           );
@@ -319,6 +334,13 @@ const executeDeletion = async () => {
                 Main Menu
               </button>
             </div>
+
+<div className="rounded-xl border bg-white p-4 shadow-sm mb-6">
+  <h2 className="text-xl font-semibold mb-4">
+    Publication and Settlement Status
+  </h2>
+  <ContractStatusList contracts={contractStatuses} />
+</div>
 
 {/* Author submissions */}
 <div className="rounded-xl border bg-white p-4 shadow-sm mb-6">

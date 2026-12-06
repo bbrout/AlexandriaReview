@@ -1,3 +1,10 @@
+import {
+    DELIVERY_FAILURE_CODE,
+    deliveryFailurePolicy,
+    readDeliveryFailureCount
+} from './retry-policy.js';
+
+import { validatePublicProof } from './public-proof.js';
 import { randomUUID } from 'node:crypto';
 import {
     requireDurableClearance,
@@ -101,6 +108,22 @@ export function createPublicationRepository(db) {
     }
 
     async function createJob(input) {
+        return withTransaction(connection =>
+            createJobInTransaction(connection, input)
+        );
+    }
+
+    async function createJobInTransaction(connection, input) {
+        if (
+            !connection ||
+            typeof connection.execute !== 'function'
+        ) {
+            throw new Error(
+                'Publication transaction connection required'
+            );
+        }
+
+
         const {
             contractId,
             journalId,
@@ -136,7 +159,7 @@ export function createPublicationRepository(db) {
             throw new Error('Invalid package SHA-256');
         }
 
-        return withTransaction(async connection => {
+
             const [contracts] = await connection.execute(
                 `SELECT id, submission_id, selected_journal_id
                  FROM author_reviewer_contracts
@@ -239,7 +262,6 @@ export function createPublicationRepository(db) {
                 created: true,
                 job: rows[0]
             };
-        });
     }
 
     async function acquireLock(jobId, leaseSeconds = 300) {
@@ -675,6 +697,27 @@ export function createPublicationRepository(db) {
                 connection, jobId, token
             );
 
+            let deliveryFailure = null;
+
+            // The job row is locked before counting
+            // previous failures. The resulting status
+            // and event are committed together.
+
+            if (errorCode === DELIVERY_FAILURE_CODE) {
+                const previousFailures =
+                    await readDeliveryFailureCount(
+                        connection, jobId
+                    );
+
+                deliveryFailure =
+                    deliveryFailurePolicy(previousFailures);
+
+                status = deliveryFailure.status;
+                errorMessage = deliveryFailure.errorMessage;
+                retrySeconds = deliveryFailure.retrySeconds;
+            }
+
+
             if (
                 status === 'scheduled' &&
                 job.milestone !== 'issue_assigned'
@@ -737,7 +780,17 @@ export function createPublicationRepository(db) {
                         status,
                         errorCode,
                         errorMessage,
-                        retrySeconds
+                        retrySeconds,
+                        ...(deliveryFailure
+                            ? {
+                                deliveryFailureCount:
+                                    deliveryFailure.failureCount,
+                                maximumDeliveryFailures:
+                                    deliveryFailure.maximumFailures,
+                                escalationRequired:
+                                    deliveryFailure.exhausted
+                            }
+                            : {})
                     })
                 ]
             );
@@ -761,7 +814,8 @@ export function createPublicationRepository(db) {
             bytes,
             published,
             publishedAt,
-            publicationUrl
+            publicationUrl,
+            publicProof = null
         } = evidence;
 
         if (published !== true) {
@@ -853,6 +907,11 @@ export function createPublicationRepository(db) {
                 candidate, { sha256, bytes }
             );
 
+            const validatedPublicProof =
+                validatePublicProof(
+                    publicProof, evidence
+                );
+
             const [result] = await connection.execute(
                 `UPDATE publication_jobs
                  SET milestone = 'publication_verified',
@@ -904,7 +963,10 @@ export function createPublicationRepository(db) {
                         sha256,
                         bytes,
                         publishedAt,
-                        publicationUrl
+                        publicationUrl,
+                        publicProof:
+                            validatedPublicProof,
+                        publicProofVersion: 1
                     })
                 ]
             );
@@ -1108,6 +1170,7 @@ export function createPublicationRepository(db) {
         getJobById,
         getJobByContract,
         createJob,
+        createJobInTransaction,
         acquireLock,
         renewLock,
         recordMilestone,

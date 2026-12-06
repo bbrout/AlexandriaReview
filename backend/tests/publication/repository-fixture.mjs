@@ -108,6 +108,20 @@ export function fixture({ security = false } = {}) {
                         String(params[0])
                 );
 
+            } else if (
+                q.includes("COUNT(*) AS failure_count") &&
+                q.includes("FROM publication_job_events")
+            ) {
+                rows = [{
+                    failure_count: state.events.filter(event =>
+                        String(event.publication_job_id) ===
+                            String(params[0]) &&
+                        ["retry_scheduled", "job_blocked"]
+                            .includes(event.event_type) &&
+                        event.event_data.errorCode === params[1]
+                    ).length
+                }];
+
             } else if (q.includes("FROM publication_jobs")) {
                 rows = state.jobs.filter(job =>
                     q.includes("WHERE contract_id = ?")

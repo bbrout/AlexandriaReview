@@ -1,3 +1,4 @@
+import { ensureWalletIdentity } from "../../lib/wallet-auth.js";
 // src/pages/author/AuthorFundingPage.jsx
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -140,6 +141,7 @@ export default function AuthorFundingPage() {
   };
 
   const loadTerms = async () => {
+    await ensureWalletIdentity("author", wallet);
     const resp = await api(`/api/author/terms/${wallet}`);
     const json = await resp.json();
     if (!resp.ok) throw new Error(json.message || "Could not load author terms");
@@ -164,10 +166,12 @@ export default function AuthorFundingPage() {
       throw new Error("Switch MetaMask to Sepolia.");
     }
 
+    await ensureWalletIdentity("author", from);
     return from;
   };
 
   const refresh = async () => {
+    await ensureWalletIdentity("author", wallet);
     await loadSummary(wallet);
     await loadContractBalance(wallet);
     if (showTransactions) await loadTransactions(wallet);
@@ -179,6 +183,7 @@ export default function AuthorFundingPage() {
         const w = (sessionStorage.getItem("wallet") || "").toLowerCase();
         if (!w) throw new Error("No wallet connected");
 
+        await ensureWalletIdentity("author", w);
         const dbOrcid = await checkAuthor(w);
         if (!dbOrcid) throw new Error("ORCID not linked");
 
@@ -309,6 +314,7 @@ export default function AuthorFundingPage() {
       setBusyMsg("Recording deposit in escrow ledger…");
       updateTxWindow("Recording deposit in escrow ledger…");
 
+      await ensureWalletIdentity("author", from);
       const recordResp = await api("/api/author/escrow/deposit-record", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -460,6 +466,7 @@ export default function AuthorFundingPage() {
       setBusyMsg("Recording withdrawal in escrow ledger…");
       updateTxWindow("Recording withdrawal in escrow ledger…");
 
+      await ensureWalletIdentity("author", from);
       const recordResp = await api("/api/author/escrow/withdraw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

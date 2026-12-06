@@ -1,3 +1,8 @@
+
+import {
+    ensureWalletIdentity,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, apiJson, API_BASE } from "@/lib/api";
@@ -12,6 +17,8 @@ export default function AuthorRevisionUploadPage() {
   const [paperFile, setPaperFile] = useState(null);
   const [abstractFile, setAbstractFile] = useState(null);
   const [saving, setSaving] = useState(false);
+  const uploadInProgress = React.useRef(false);
+  const [uploadUncertain, setUploadUncertain] = useState(false);
   const [err, setErr] = useState("");
   const [okMsg, setOkMsg] = useState("");
 
@@ -67,6 +74,8 @@ useEffect(() => {
 
       setWallet(w);
       setOrcidLocal(ol);
+
+      await ensureWalletIdentity("author", w);
 
       const data = await checkAuthor(w);
 
@@ -133,6 +142,7 @@ useEffect(() => {
 }, [navigate]);
 
   const submitRevision = async () => {
+    if (uploadInProgress.current || uploadUncertain) return;
     setErr("");
     setOkMsg("");
 
@@ -147,7 +157,15 @@ useEffect(() => {
     }
 
     try {
+      uploadInProgress.current = true;
       setSaving(true);
+
+      try {
+        await ensureWalletIdentity("author", wallet);
+      } catch (error) {
+        setErr(error?.message || "Wallet authentication failed.");
+        return;
+      }
 
       const form = new FormData();
       form.append("wallet", wallet);
@@ -164,17 +182,36 @@ useEffect(() => {
       const json = await resp.json().catch(() => ({}));
 
       if (!resp.ok || !json?.ok) {
-        setErr(json?.error || `Revision upload failed. Status ${resp.status}`);
+        if (resp.status >= 500 || resp.ok) {
+          setUploadUncertain(true);
+          setErr(
+            "The upload outcome could not be confirmed. " +
+            "Return to Manage Submissions and check its status before retrying."
+          );
+        } else {
+          setErr(json?.error || `Revision upload failed. Status ${resp.status}`);
+        }
         return;
       }
 
-      setOkMsg(`Revision ${json.revision_number} uploaded.`);
+      setOkMsg(`Revision ${json.revision_number} uploaded successfully.`);
+      const remaining = revisions.filter(
+        r => String(r.contract_id) !== String(selectedContractId)
+      );
+      setRevisions(remaining);
+      setSelectedContractId(
+        remaining.length === 1 ? String(remaining[0].contract_id) : ""
+      );
       setPaperFile(null);
       setAbstractFile(null);
     } catch (e) {
       console.error("revision upload error:", e);
-      setErr("Server error while uploading revision.");
+      setUploadUncertain(true);
+      setErr(
+        "The server response was interrupted. Check the submission status before retrying."
+      );
     } finally {
+      uploadInProgress.current = false;
       setSaving(false);
     }
   };
@@ -200,6 +237,18 @@ useEffect(() => {
           </button>
         </div>
 
+        {err && (
+          <div role="alert" className="mb-4 rounded border border-red-400 bg-red-100 p-3">
+            {err}
+          </div>
+        )}
+
+        {okMsg && (
+          <div role="status" className="mb-4 rounded border border-green-400 bg-green-100 p-3">
+            {okMsg}
+          </div>
+        )}
+
         {loading ? (
           <p>Loading pending revision requests...</p>
         ) : revisions.length === 0 ? (
@@ -215,8 +264,13 @@ useEffect(() => {
                 <div className="mb-4">
                   <label className="block text-sm font-medium mb-1">Contract</label>
                   <select
+                    disabled={saving || uploadUncertain}
                     value={selectedContractId}
-                    onChange={(e) => setSelectedContractId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedContractId(e.target.value);
+                      setPaperFile(null);
+                      setAbstractFile(null);
+                    }}
                     className="w-full border rounded p-2 text-sm bg-white"
                   >
                     <option value="">— Select contract —</option>
@@ -276,6 +330,8 @@ useEffect(() => {
                   <input
                     type="file"
                     accept="application/pdf"
+                    disabled={saving || uploadUncertain}
+                    key={`paper-${selectedContractId}`}
                     onChange={(e) => setPaperFile(e.target.files?.[0] || null)}
                   />
                 </div>
@@ -287,26 +343,19 @@ useEffect(() => {
                   <input
                     type="file"
                     accept="application/pdf"
+                    disabled={saving || uploadUncertain}
+                    key={`abstract-${selectedContractId}`}
                     onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
                   />
                 </div>
               </div>
 
-              {err && (
-                <div className="bg-red-100 border border-red-400 text-red-700 text-sm p-2 rounded mt-4">
-                  {err}
-                </div>
-              )}
-
-              {okMsg && (
-                <div className="bg-emerald-100 border border-emerald-400 text-emerald-800 text-sm p-2 rounded mt-4">
-                  {okMsg}
-                </div>
-              )}
-
               <button
                 onClick={submitRevision}
-                disabled={saving}
+                disabled={
+                  saving || uploadUncertain || !selectedContractId ||
+                  (!paperFile && !abstractFile)
+                }
                 className="mt-6 px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
               >
                 {saving ? "Uploading..." : "Upload Revision"}

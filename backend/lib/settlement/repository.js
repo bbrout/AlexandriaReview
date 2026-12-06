@@ -1,4 +1,8 @@
 import {
+    requirePaymentPublication
+} from './publication-authorization.js';
+
+import {
     requireConfirmedCandidate
 } from '../publication/security-enforcement.js';
 
@@ -1281,6 +1285,20 @@ export function createSettlementRepository(db) {
                     "execution_recovery_identity_mismatch"
                 );
             }
+        }
+
+        // New financial execution requires current
+        // durable publication evidence.
+        //
+        // Recovery of an existing execution must remain
+        // possible so that an already broadcast payment
+        // can be reconciled with the financial ledger.
+
+        if (state.action === "reserve") {
+            await requirePaymentPublication({
+                connection: conn,
+                contractId
+            });
         }
 
         const reservation = await reserveSigner(

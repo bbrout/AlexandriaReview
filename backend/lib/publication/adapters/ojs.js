@@ -1,3 +1,5 @@
+import { validateNativeConfiguration } from '../ojs-configuration.js';
+import { createContributorOperations } from '../ojs-contributors.js';
 import { createJournalHttp } from '../http.js';
 import { createHash } from 'node:crypto';
 
@@ -1781,6 +1783,7 @@ export function createOjsAdapter({
             ...publication,
             ...checksum,
             remoteIssueId: input.remoteIssueId,
+            issuePublished: issue.published,
             publishedAt: publication.datePublished,
             publicationUrl: url.href,
             published: true,
@@ -1897,9 +1900,47 @@ export function createOjsAdapter({
         );
     }
 
+    async function discoverNativeConfiguration() {
+        const response = await http.request(
+            'api/v1/submissions/ar-capabilities'
+        );
+
+        if (response.status !== 200) {
+            throw new OjsAdapterError(
+                'unexpected_capability_status'
+            );
+        }
+
+        const capabilities =
+            validateOjsCapabilities(response.data);
+
+        if (
+            !capabilities.galleyOperationsReady ||
+            !capabilities.submissionRecoveryReady ||
+            !capabilities.submissionFileOperationsReady
+        ) {
+            throw new OjsAdapterError(
+                'journal_publication_capabilities_incomplete'
+            );
+        }
+
+        return validateNativeConfiguration(
+            response.data.publication_configuration
+        );
+    }
+
+    const contributorOperations =
+        createContributorOperations({
+            http,
+            metadataPath,
+            readPublicationState
+        });
+
     return Object.freeze({
+        ...contributorOperations,
         integrationType: 'ojs',
         discoverCapabilities,
+        discoverNativeConfiguration,
         createSubmission,
         readMetadata,
         deliverMetadata,

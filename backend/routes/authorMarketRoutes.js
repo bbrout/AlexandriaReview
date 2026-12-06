@@ -1,3 +1,4 @@
+import { requireTrustedOrigin } from "../lib/services/wallet-authorization.js";
 // backend/routes/authorMarketRoutes.js
 import express from "express";
 import { runAuthorReviewerMarketMaker } from "../lib/authorReviewerMarketCore.js";
@@ -217,7 +218,11 @@ async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
   });
 
   // GET current author bid
-router.get("/reviewer-market/bid", async (req, res) => {
+router.get("/reviewer-market/bid",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.query.wallet || "").trim().toLowerCase();
     if (!wallet) {
@@ -270,7 +275,12 @@ router.get("/reviewer-market/bid", async (req, res) => {
 });
 
 // POST publish author bid from submission
-router.post("/reviewer-market/bid", async (req, res) => {
+router.post("/reviewer-market/bid",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.body?.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.body.wallet || "").trim().toLowerCase();
     const bidEth = Number(req.body.bid_eth);
@@ -406,7 +416,12 @@ router.post("/reviewer-market/bid", async (req, res) => {
 });
 
 // PUT update bid amount
-router.put("/reviewer-market/bid", async (req, res) => {
+router.put("/reviewer-market/bid",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.body?.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.body.wallet || "").trim().toLowerCase();
     const bidEth = Number(req.body.bid_eth);
@@ -484,7 +499,12 @@ await ensureAuthorSelfReviewerBlacklist(author, existingBid.submission_id);
 });
 
 // DELETE withdraw bid
-router.delete("/reviewer-market/bid", async (req, res) => {
+router.delete("/reviewer-market/bid",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.query.wallet || "").trim().toLowerCase();
     if (!wallet) {
@@ -529,7 +549,11 @@ router.delete("/reviewer-market/bid", async (req, res) => {
 });
 
 // GET market view for author side
-router.get("/reviewer-market/view", async (req, res) => {
+router.get("/reviewer-market/view",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.query.wallet || "").trim().toLowerCase();
     if (!wallet) {
@@ -708,7 +732,11 @@ return res.json({
 });
 
 // GET eligible journals for author's active submission
-router.get("/market/eligible-journals", async (req, res) => {
+router.get("/market/eligible-journals",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.query.wallet || "")
       .trim()
@@ -877,7 +905,11 @@ router.get("/market/eligible-journals", async (req, res) => {
 });
 
 // GET author engagement status
-router.get("/market/engagement", async (req, res) => {
+router.get("/market/engagement",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.query.wallet || "").trim().toLowerCase();
 
@@ -918,7 +950,11 @@ router.get("/market/engagement", async (req, res) => {
 });
 
 // GET current author journal selection
-router.get("/market/journal-selection", async (req, res) => {
+router.get("/market/journal-selection",
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.query.wallet || "").trim().toLowerCase();
 
@@ -991,7 +1027,12 @@ router.get("/market/journal-selection", async (req, res) => {
 });
 
 // POST save author journal selection
-router.post("/market/journal-selection", async (req, res) => {
+router.post("/market/journal-selection",
+    requireTrustedOrigin,
+    deps.walletAuthorization.requireIdentity("author", {
+        walletFrom: req => req.body?.wallet
+    }),
+    async (req, res) => {
   try {
     const wallet = String(req.body.wallet || "").trim().toLowerCase();
 

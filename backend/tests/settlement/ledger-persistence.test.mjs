@@ -106,7 +106,7 @@ function fixture() {
                 state.calls.push("latest_ledger");
 
                 assert.deepEqual(params, ["14"]);
-                assert.match(q, /ORDER BY id DESC/);
+                assert.match(q, /ORDER BY author_escrow_transactions\.id DESC/);
                 assert.match(q, /LIMIT 1/);
                 assert.match(q, /FOR UPDATE/);
 

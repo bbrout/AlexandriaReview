@@ -82,7 +82,13 @@ export default function AuthorOrcidCallback() {
         try {
           const ex = await api("/api/orcid/exchange", {
             method: "POST",
-            body: JSON.stringify({ code, wallet }),
+            body: JSON.stringify({
+              code,
+              wallet,
+              state: new URLSearchParams(
+                window.location.search
+              ).get("state") || ""
+            }),
           });
           setExStatus(ex.status);
           try {

@@ -1,3 +1,15 @@
+import {
+    createEmailVerificationToken,
+    isValidEmailVerificationToken
+} from "../lib/services/email-verification-token.js";
+
+import {
+    registrationOAuth,
+    RegistrationOAuthError,
+    validOrcid
+} from "../lib/services/registration-oauth.js";
+
+import { requireTrustedOrigin } from "../lib/services/wallet-authorization.js";
 // backend/routes/reviewerRoutes.js
 import express from "express";
 import crypto from "crypto";
@@ -32,12 +44,14 @@ export default function reviewerRouter(db, deps = {}) {
 
   const router = express.Router();
 
+  const verifiedReviewer =
+      deps.walletAuthorization.requireIdentity("reviewer");
+
   function requireReviewerSession(req, res, next) {
-    const reviewerId = req.session?.reviewerId;
-    if (!reviewerId) {
-      return res.status(401).json({ ok: false, error: "unauthorized" });
-    }
-    next();
+      return verifiedReviewer(req, res, () => {
+          req.reviewerId = req.walletIdentity.id;
+          next();
+      });
   }
 
   // simple promise wrapper around db.query
@@ -49,17 +63,13 @@ export default function reviewerRouter(db, deps = {}) {
 
   // Require a logged-in reviewer; we expect reviewerId in the session
   function requireReviewer(req, res, next) {
-    const rid =
-      req.session?.reviewerId ??
-      req.session?.reviewer_id ??
-      null;
+      if (req.method === "GET") {
+          return requireReviewerSession(req, res, next);
+      }
 
-    if (!rid) {
-      return res.status(401).json({ error: "unauthorized" });
-    }
-
-    req.reviewerId = rid;
-    next();
+      return requireTrustedOrigin(req, res, () =>
+          requireReviewerSession(req, res, next)
+      );
   }
 
 // --- Helper: load proposal row for this reviewer ---------------------------------
@@ -142,7 +152,10 @@ router.get("/check-reviewer/:wallet", async (req, res) => {
 });
 
 // --- POST /api/reviewer/email/request-verification -------------------------
-router.post("/reviewer/email/request-verification", async (req, res) => {
+router.post("/reviewer/email/request-verification",
+    requireTrustedOrigin,
+    deps.registrationAuthorization.requirePossession("reviewer"),
+    async (req, res) => {
   try {
     const wallet = normAddr(req.body?.wallet || "");
     const reviewerEmail = String(req.body?.email || "").trim().toLowerCase();
@@ -171,7 +184,7 @@ router.post("/reviewer/email/request-verification", async (req, res) => {
       });
     }
 
-    const token = crypto.randomBytes(32).toString("hex");
+    const token = createEmailVerificationToken();
 
     const result = await q(
       `UPDATE reviewers
@@ -221,8 +234,8 @@ router.get("/reviewer/email/verify", async (req, res) => {
   try {
     const token = String(req.query.token || "").trim();
 
-    if (!token) {
-      return res.status(400).send("Missing token.");
+    if (!isValidEmailVerificationToken(token)) {
+      return res.status(400).send("Invalid or expired verification token.");
     }
 
     const result = await q(
@@ -230,7 +243,10 @@ router.get("/reviewer/email/verify", async (req, res) => {
        SET email_verified = 1,
            email_verified_at = NOW(),
            email_verify_token = NULL
-       WHERE email_verify_token = ?`,
+       WHERE email_verify_token = ?
+         AND CAST(CONV(
+             LEFT(email_verify_token, 8), 16, 10
+         ) AS UNSIGNED) > UNIX_TIMESTAMP()`,
       [token]
     );
 
@@ -249,7 +265,11 @@ router.get("/reviewer/email/verify", async (req, res) => {
 
   // --- GET /api/reviewer/orcid/login ----------------------------------------
   // Builds the ORCID authorize URL and returns { url }. Requires ?wallet=&nickname=
-  router.get("/reviewer/orcid/login", async (req, res) => {
+  router.get("/reviewer/orcid/login",
+    deps.registrationAuthorization.requirePossession("reviewer", {
+        walletFrom: req => req.query.wallet
+    }),
+    async (req, res) => {
     try {
       const { wallet: wIn = "", nickname: nIn = "" } = req.query || {};
       const wallet = normAddr(wIn);
@@ -273,21 +293,17 @@ router.get("/reviewer/email/verify", async (req, res) => {
           .json({ error: "ORCID_CLIENT_ID is not configured on the server." });
       }
 
-      // CSRF state
-      const state = crypto.randomBytes(16).toString("hex");
-      req.session ??= {};
-      req.session.orcidState = state;
-      req.session.orcidFlow = {
+      const state = registrationOAuth.begin({
+        sessionId: req.sessionID,
         role: "reviewer",
-        wallet,
-        nickname,
-        createdAt: Date.now(),
-      };
+        wallet: req.registrationPossession.wallet,
+        nickname
+      });
 
       const params = new URLSearchParams({
         client_id: ORCID_CLIENT_ID,
         response_type: "code",
-        scope: "openid",
+        scope: "/authenticate",
         redirect_uri: REVIEWER_REDIRECT, // must match ORCID app config
         state,
       });
@@ -310,7 +326,13 @@ router.get("/reviewer/email/verify", async (req, res) => {
 // --- POST /api/reviewer/orcid/exchange ------------------------------------
 // Frontend posts { code, state } here. We validate state, exchange the code,
 // extract ORCID iD, then upsert the reviewer and attach reviewerId to session.
-router.post("/reviewer/orcid/exchange", async (req, res) => {
+router.post("/reviewer/orcid/exchange",
+    requireTrustedOrigin,
+    deps.registrationAuthorization.requirePossession("reviewer", {
+        walletFrom: req =>
+            req.session?.reviewerRegistrationPossession?.wallet
+    }),
+    async (req, res) => {
   try {
     const { code, state } = req.body || {};
     if (!code || !state) {
@@ -319,13 +341,15 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
         .json({ ok: false, error: "missing_code_or_state" });
     }
 
-    if (!req.session?.orcidState || state !== req.session.orcidState) {
-      return res.status(400).json({ ok: false, error: "invalid_state" });
-    }
+    const flow = registrationOAuth.consume({
+        sessionId: req.sessionID,
+        role: "reviewer",
+        state,
+        wallet: req.registrationPossession.wallet
+    });
 
-    const flow = req.session.orcidFlow || {};
-    const wallet = normAddr(flow.wallet || "");
-    const nickname = flow.nickname || null;
+    const wallet = flow.wallet;
+    const nickname = flow.nickname;
 
     if (!isEth(wallet)) {
       return res
@@ -353,45 +377,21 @@ router.post("/reviewer/orcid/exchange", async (req, res) => {
       body: form,
     });
 
-    let data = null;
-    try {
-      data = await tokenResp.json();
-    } catch {
-      // non-JSON: capture brief preview
-      const txt = await tokenResp.text();
-      return res.status(502).json({
-        ok: false,
-        error: "token_exchange_non_json",
-        preview: txt.slice(0, 200),
-      });
-    }
-
     if (!tokenResp.ok) {
-      return res
-        .status(502)
-        .json({ ok: false, error: "token_exchange_failed", detail: data });
+        return res.status(502).json({
+            ok: false,
+            error: "token_exchange_failed"
+        });
     }
 
-    // Extract ORCID iD
-    let orcidId = data.orcid || null;
-    if (!orcidId && data.id_token) {
-      try {
-        const [, payloadB64] = String(data.id_token).split(".");
-        const json = JSON.parse(
-          Buffer.from(
-            payloadB64.replace(/-/g, "+").replace(/_/g, "/"),
-            "base64"
-          ).toString("utf8")
-        );
-        orcidId = json.sub || null;
-      } catch {
-        // ignore
-      }
-    }
-    if (!orcidId) {
-      return res
-        .status(500)
-        .json({ ok: false, error: "could_not_extract_orcid", raw: data });
+    const data = await tokenResp.json();
+    const orcidId = data.orcid;
+
+    if (!validOrcid(orcidId)) {
+        return res.status(502).json({
+            ok: false,
+            error: "invalid_orcid_identity"
+        });
     }
 
 // Explicit duplicate checks. Do NOT upsert reviewer identity.
@@ -457,24 +457,6 @@ const [result] = await db.promise().query(
 
     const reviewerId = rows2?.[0]?.id || null;
 
-    // Attach reviewerId to the session so market routes can use it
-    if (reviewerId) {
-      req.session ??= {};
-      req.session.reviewerId = reviewerId;
-
-      if (process.env.DEBUG_API === "1") {
-        console.log("[REVIEWER SESSION SET]", {
-          sessionID: req.sessionID,
-          reviewerId,
-          wallet,
-        });
-      }
-    }
-
-    // Clean one-time state
-    req.session.orcidState = null;
-    req.session.orcidFlow = null;
-
     return res.json({
       ok: true,
       wallet,
@@ -484,7 +466,19 @@ const [result] = await db.promise().query(
       db_affected_rows: result?.affectedRows ?? 0,
     });
   } catch (e) {
-    console.error("orcid/exchange error", e);
+    if (e instanceof RegistrationOAuthError) {
+        return res.status(e.status).json({
+            ok: false, error: e.code
+        });
+    }
+
+    if (e.code === "ER_DUP_ENTRY") {
+        return res.status(409).json({
+            ok: false, error: "registration_identity_conflict"
+        });
+    }
+
+    console.error("Reviewer ORCID exchange failed");
     return res.status(500).json({ ok: false, error: "server_error" });
   }
 });
@@ -493,7 +487,11 @@ const [result] = await db.promise().query(
   // --- GET /api/reviewer/profile/:wallet -------------------------------
   // --- GET /api/reviewer/profile/:wallet -------------------------------
   // Look up reviewer by wallet (case-insensitive) and stash reviewerId in session
-  router.get("/reviewer/profile/:wallet", async (req, res) => {
+  router.get("/reviewer/profile/:wallet",
+    deps.walletAuthorization.requireIdentity("reviewer", {
+        walletFrom: req => req.params.wallet
+    }),
+    async (req, res) => {
     try {
       const walletRaw = req.params.wallet || "";
       const wallet = normAddr(walletRaw);
@@ -522,18 +520,6 @@ const [result] = await db.promise().query(
 
       const reviewer = rows[0];
 
-      // Try to stash reviewerId in the session for requireReviewer()
-      try {
-        if (req.session) {
-          req.session.reviewerId = reviewer.id;
-        }
-      } catch (sessErr) {
-        console.warn(
-          "GET /reviewer/profile: could not persist reviewerId in session",
-          sessErr
-        );
-      }
-
       return res.json({ ok: true, reviewer });
     } catch (e) {
       console.error("GET /reviewer/profile error", e);
@@ -544,13 +530,20 @@ const [result] = await db.promise().query(
   });
 
   // --- GET /api/reviewer/terms/:reviewerId -------------------------------
-  router.get("/reviewer/terms/:reviewerId", async (req, res) => {
+  router.get("/reviewer/terms/:reviewerId", requireReviewer, async (req, res) => {
     try {
       const reviewerId = Number(req.params.reviewerId || 0);
       if (!Number.isInteger(reviewerId) || reviewerId <= 0) {
         return res
           .status(400)
           .json({ ok: false, error: "Invalid reviewerId parameter" });
+      }
+
+      if (String(reviewerId) !== String(req.walletIdentity.id)) {
+        return res.status(403).json({
+          ok: false,
+          error: "reviewer_id_mismatch"
+        });
       }
 
       // Determine whether reviewer terms must be read-only.
@@ -610,7 +603,6 @@ const [result] = await db.promise().query(
         section_codes = [],
       } = req.body || {};
 
-      console.log("[TERMS POST] body =", req.body);
 
       const reviewerId = Number(reviewer_id || 0);
       if (!Number.isInteger(reviewerId) || reviewerId <= 0) {

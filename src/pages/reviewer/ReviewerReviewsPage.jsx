@@ -1,3 +1,9 @@
+import ContractStatusList from "@/components/ContractStatusList";
+
+import {
+    ensureWalletIdentity,
+    getAuthenticatedContractStatus
+} from "@/lib/wallet-auth";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiJson } from "@/lib/api";
@@ -9,6 +15,7 @@ export default function ReviewerReviewsPage() {
   const [err, setErr] = useState("");
   const [reviewer, setReviewer] = useState(null);
   const [contracts, setContracts] = useState([]);
+  const [contractStatuses, setContractStatuses] = useState([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,6 +33,12 @@ export default function ReviewerReviewsPage() {
           return;
         }
 
+        await ensureWalletIdentity("reviewer", wallet);
+
+        const statuses = await getAuthenticatedContractStatus(
+          "reviewer", wallet
+        );
+
         const { ok, status, json } = await apiJson(
           `/api/reviewer/reviews/active?wallet=${wallet}`
         );
@@ -41,6 +54,7 @@ export default function ReviewerReviewsPage() {
         if (!cancelled) {
           setReviewer(json.reviewer || null);
           setContracts(json.contracts || []);
+          setContractStatuses(statuses);
         }
       } catch (e) {
         console.error("ReviewerReviewsPage load error:", e);
@@ -127,7 +141,11 @@ export default function ReviewerReviewsPage() {
             </p>
 
             <button
-              disabled={Number(c.current_revision) >= Number(c.max_revisions)}
+              disabled={
+                !contractStatuses.find(
+                  row => String(row.contract_id) === String(c.contract_id)
+                )?.can_request_revision
+              }
               onClick={() =>
                 navigate("/reviewer/request-revision", {
                   state: { contractId: c.contract_id },
@@ -138,6 +156,11 @@ export default function ReviewerReviewsPage() {
             </button>
 
              <button
+               disabled={
+                 !contractStatuses.find(
+                   row => String(row.contract_id) === String(c.contract_id)
+                 )?.can_submit_final_review
+               }
                onClick={() => navigate(`/reviewer/reviews/${c.contract_id}/final-review`)}
              >
                Upload Final Review
@@ -146,6 +169,10 @@ export default function ReviewerReviewsPage() {
           </section>
         ))
       )}
+
+      <h2>Publication and Settlement Status</h2>
+
+      <ContractStatusList contracts={contractStatuses} />
 
       <button onClick={() => navigate("/reviewer-dashboard")}>
         Back to Dashboard
