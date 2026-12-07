@@ -10,8 +10,15 @@ import {
     createPublicationSecurityGateway
 } from '../../lib/publication/security-gateway.js';
 
-const stage = process.argv[2] ||
-    '/tmp/ar-pdf-security.eRN7T9';
+const stage = process.argv[2] || (() => {
+        const directory = process.env.AR_SECURITY_TEST_STAGE;
+        if (!directory) {
+            throw new Error(
+                "AR_SECURITY_TEST_STAGE missing: run tests/run-backend-regressions.sh"
+            );
+        }
+        return directory;
+    })();
 
 let passed = 0;
 

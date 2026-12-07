@@ -5,8 +5,15 @@ import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 
 const stage =
-    process.env.AR_SECURITY_TEST_STAGE ||
-    '/tmp/ar-pdf-security.eRN7T9';
+    (() => {
+        const directory = process.env.AR_SECURITY_TEST_STAGE;
+        if (!directory) {
+            throw new Error(
+                "AR_SECURITY_TEST_STAGE missing: run tests/run-backend-regressions.sh"
+            );
+        }
+        return directory;
+    })();
 
 const script = fileURLToPath(
     new URL(

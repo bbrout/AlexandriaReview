@@ -2,7 +2,24 @@
 export const API_BASE = import.meta.env.VITE_API_BASE || "";
 
 /** Low-level fetch that always includes session cookies */
-export const api = (path, init = {}) => {
+let operationalAuthorization = null;
+
+export function installOperationalAuthorization(handler) {
+    if (typeof handler !== "function") {
+        throw new Error("Invalid operational authorization handler");
+    }
+
+    operationalAuthorization = handler;
+}
+
+async function authorizeOperationalRequest(path) {
+    if (operationalAuthorization) {
+        await operationalAuthorization(path);
+    }
+}
+
+export const api = async (path, init = {}) => {
+    await authorizeOperationalRequest(path);
   const headers = { ...(init.headers || {}) };
 
   // If body is FormData, DO NOT set Content-Type (browser will set boundary)
@@ -28,6 +45,7 @@ export const api = (path, init = {}) => {
 };
 
 export async function apiForm(path, formData, opts = {}) {
+  await authorizeOperationalRequest(path);
   const res = await fetch(API_BASE + path, {
     method: "POST",
     body: formData,
@@ -44,7 +62,7 @@ export async function apiForm(path, formData, opts = {}) {
   return { ok: res.ok, status: res.status, json, text };
 }
 
-export async function apiJson(path, opts = {}) {
+export async function rawApiJson(path, opts = {}) {
   const url = `${API_BASE}${path}`;
   const { body, headers, method, ...rest } = opts || {};
 
@@ -67,4 +85,11 @@ export async function apiJson(path, opts = {}) {
   let json = null;
   try { json = await res.json(); } catch {}
   return { ok: res.ok, status: res.status, json };
+}
+
+
+export async function apiJson(path, opts = {}) {
+    await authorizeOperationalRequest(path);
+
+    return rawApiJson(path, opts);
 }

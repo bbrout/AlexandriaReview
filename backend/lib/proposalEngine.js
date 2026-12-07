@@ -1,10 +1,12 @@
 // backend/lib/proposalEngine.js
 
-import crypto from "crypto";
+import {
+  normalizeClassification
+} from "./services/journal-classification.js";
 import { buildReviewerProposalEmail } from "./emailTemplates.js";
 
 /**
- * Create tokens for a proposal and send emails to reviewer + journal.
+ * Read committed proposal tokens and notify reviewer and journal.
  *
  * @param {import('mysql2/promise').Pool} db
  * @param {{
@@ -20,82 +22,103 @@ import { buildReviewerProposalEmail } from "./emailTemplates.js";
 
 export async function createProposalAndSendEmails(db, opts) {
   const {
-    proposalId: maybeProposalId,
+    proposalId,
     reviewerId,
     journalId,
-    agreedPercent,
-    BASE_URL,
-    sendMail,
+    sendMail
   } = opts || {};
 
-  if (!reviewerId || !journalId) {
-    console.warn("[proposalEngine] missing reviewerId/journalId; skipping", opts);
-    return;
+  if (!proposalId || !reviewerId || !journalId) {
+    throw new Error("proposal_identity_required");
   }
 
-  let proposalId = maybeProposalId || null;
+  const [proposals] = await db.query(
+    `SELECT
+       id,
+       reviewer_id,
+       journal_id,
+       agreed_percent,
+       classification_json,
+       reviewer_accept_token,
+       reviewer_reject_token,
+       journal_accept_token,
+       journal_reject_token
+     FROM reviewer_journal_blacklist
+     WHERE id = ?
+       AND reviewer_id = ?
+       AND journal_id = ?
+       AND status = 'pending'
+       AND released_at IS NULL
+       AND proposal_expires_at > NOW()`,
+    [proposalId, reviewerId, journalId]
+  );
 
-  // If no proposalId was passed, find the most recent pending proposal
-  if (!proposalId) {
-    const [rows] = await db.query(
-      `
-        SELECT id
-        FROM reviewer_journal_blacklist
-        WHERE reviewer_id = ?
-          AND journal_id  = ?
-          AND status      = 'pending'
-        ORDER BY created_at DESC
-        LIMIT 1
-      `,
-      [reviewerId, journalId]
-    );
+  // A dashboard decision may already have consumed
+  // the proposal before notification delivery begins.
+  if (!proposals.length) return;
 
-    if (!rows.length) {
-      console.warn(
-        "[proposalEngine] no pending proposal found for reviewer/journal; nothing to update",
-        { reviewerId, journalId }
-      );
-      return;
-    }
-
-    proposalId = rows[0].id;
+  if (proposals.length !== 1) {
+    throw new Error("ambiguous_proposal_identity");
   }
 
-  const baseUrl = BASE_URL || "https://alexandriareview.org";
-  const API_BASE_URL = process.env.API_BASE_URL || "https://ar-api.alexandriareview.org";
+  const proposal = proposals[0];
 
+  const classification = normalizeClassification(
+    proposal.classification_json
+  );
 
-  // --- 1. Generate tokens (always) -----------------------------------------
-  const reviewerAcceptToken = crypto.randomBytes(32).toString("hex");
-  const reviewerRejectToken = crypto.randomBytes(32).toString("hex");
-  const journalAcceptToken  = crypto.randomBytes(32).toString("hex");
-  const journalRejectToken  = crypto.randomBytes(32).toString("hex");
+  const agreedPercent = proposal.agreed_percent;
+
+  if (
+    agreedPercent === null ||
+    !Number.isFinite(Number(agreedPercent)) ||
+    Number(agreedPercent) < 0 ||
+    Number(agreedPercent) > 100
+  ) {
+    throw new Error("invalid_proposal_commission");
+  }
+
+  const reviewerAcceptToken = proposal.reviewer_accept_token;
+  const reviewerRejectToken = proposal.reviewer_reject_token;
+  const journalAcceptToken = proposal.journal_accept_token;
+  const journalRejectToken = proposal.journal_reject_token;
+
+  const tokens = [
+    reviewerAcceptToken,
+    reviewerRejectToken,
+    journalAcceptToken,
+    journalRejectToken
+  ];
+
+  if (
+    tokens.some(
+      token => typeof token !== "string" ||
+               !/^[a-f0-9]{64}$/.test(token)
+    ) ||
+    new Set(tokens).size !== 4
+  ) {
+    throw new Error("invalid_persisted_proposal_tokens");
+  }
+
+  const sectionText = classification.section_codes.length
+    ? classification.section_codes.join(", ")
+    : "Entire division";
+
+  const classificationText = [
+    `Dewey class: ${classification.class_code}`,
+    `Dewey division: ${classification.division_code}`,
+    `Dewey sections: ${sectionText}`
+  ].join("\n");
+
+  const API_BASE_URL =
+    process.env.API_BASE_URL ||
+    "https://ar-api.alexandriareview.org";
 
   const journalAcceptUrl =
     `${API_BASE_URL}/api/proposals/journal/accept?token=${encodeURIComponent(journalAcceptToken)}`;
 
   const journalRejectUrl =
     `${API_BASE_URL}/api/proposals/journal/reject?token=${encodeURIComponent(journalRejectToken)}`;
-
-  // Store tokens on the proposal row
-  await db.query(
-    `
-      UPDATE reviewer_journal_blacklist
-      SET
-        reviewer_accept_token = ?,
-        reviewer_reject_token = ?,
-        journal_accept_token  = ?,
-        journal_reject_token  = ?
-      WHERE id = ?
-    `,
-    [
-      reviewerAcceptToken,
-      reviewerRejectToken,
-      journalAcceptToken,
-      journalRejectToken,
-      proposalId,
-    ]
-  );
 
   // --- 2. Look up reviewer + journal info ----------------------------------
 
@@ -163,23 +186,18 @@ export async function createProposalAndSendEmails(db, opts) {
   const journalName  = jourRow.journalName || "Journal";
   const journalUrl   = jourRow.journalUrl || "";
 
-  console.log("[proposalEngine:debug] jourRow for journal", journalId, jourRow);
-
-  const journalContactEmail = jourRow.contactEmail || null;
-  console.log(
-    "[proposalEngine:debug] computed journalContactEmail",
-    { journalId, journalContactEmail }
-  );
-
-
+  const journalContactEmail =
+    jourRow.contactEmail || null;
 
   // --- 3. Compute simple stats for this journal ----------------------------
   const [statRows] = await db.query(
     `
       SELECT
         COUNT(*) AS total_proposals,
-        SUM(CASE WHEN status = 'active'     THEN 1 ELSE 0 END) AS active_matches,
-        SUM(CASE WHEN status = 'blacklisted' THEN 1 ELSE 0 END) AS blacklists_initiated,
+        SUM(CASE WHEN status = 'active'
+          AND released_at IS NULL THEN 1 ELSE 0 END) AS active_matches,
+        SUM(CASE WHEN status = 'blacklisted'
+          AND released_at IS NULL THEN 1 ELSE 0 END) AS blacklists_initiated,
         MIN(created_at) AS created_at,
         MAX(created_at) AS updated_at
       FROM reviewer_journal_blacklist
@@ -226,10 +244,20 @@ export async function createProposalAndSendEmails(db, opts) {
 
   // --- 6. Send reviewer email ----------------------------------------------
   if (reviewerEmail) {
-    await sendMail(reviewerEmail, subject, text);
+    await sendMail(
+      reviewerEmail,
+      subject,
+      [
+        text,
+        "",
+        "Negotiated contract terms:",
+        classificationText,
+        `Agreed percentage of author fee to journal: ${agreedPercent}%.`
+      ].join("\n")
+    );
     console.log(
       "[proposalEngine] sent reviewer proposal email",
-      { reviewerId, reviewerEmail, proposalId }
+      { reviewerId, proposalId }
     );
   } else {
     console.warn(
@@ -259,6 +287,8 @@ export async function createProposalAndSendEmails(db, opts) {
     `  • Proposals expired:    ${reviewerMarketStats.proposals_expired}`,
     `  • Blacklists initiated: ${reviewerMarketStats.blacklists_initiated}`,
     ``,
+    classificationText,
+    ``,
     `Agreed percentage of author fee to journal: ${agreedPercent}%.`,
     ``,
     `Within 24 hours, you may accept or reject this proposal using the links below:`,
@@ -279,7 +309,7 @@ export async function createProposalAndSendEmails(db, opts) {
     await sendMail(journalContactEmail, journalEmailSubject, journalEmailBody);
     console.log(
       "[proposalEngine] sent journal proposal email",
-      { journalId, journalContactEmail, proposalId }
+      { journalId, proposalId }
     );
   } else {
     console.warn(

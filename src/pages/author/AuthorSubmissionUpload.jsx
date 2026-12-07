@@ -1,3 +1,4 @@
+import { useRef as useUploadRef } from "react";
 // src/pages/author/AuthorSubmissionUpload.jsx
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -191,10 +192,16 @@ export default function AuthorSubmissionUpload() {
   const [authorNames, setAuthorNames] = useState("");
 
   const [saving, setSaving] = useState(false);
+  const uploadInProgress = useUploadRef(false);
+  const uploadBlocked = useUploadRef(false);
+  const [uploadLocked, setUploadLocked] = useState(false);
   const [fieldError, setFieldError] = useState("");
   const [okMsg, setOkMsg] = useState("");
 
   const uploadSubmission = async () => {
+    if (uploadInProgress.current || uploadBlocked.current) {
+      return;
+    }
     setFieldError("");
     setOkMsg("");
 
@@ -211,7 +218,9 @@ export default function AuthorSubmissionUpload() {
       return;
     }
 
+    uploadInProgress.current = true;
     setSaving(true);
+
     try {
       const form = new FormData();
       form.append("wallet", wallet);
@@ -230,17 +239,57 @@ export default function AuthorSubmissionUpload() {
         body: form,
       });
 
-      const json = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        setFieldError(`Upload failed (status ${resp.status}). ${json?.error || ""}`);
-        setSaving(false);
+      const json = await resp.json().catch(() => null);
+
+      if (
+        resp.status >= 500 ||
+        resp.status === 408 ||
+        json?.error === "submission_commit_outcome_unknown" ||
+        (resp.ok && (
+          json?.ok !== true ||
+          !/^[1-9][0-9]*$/.test(String(json?.submission_id))
+        ))
+      ) {
+        uploadBlocked.current = true;
+        setUploadLocked(true);
+
+        setFieldError(
+          "The upload outcome could not be confirmed. " +
+          "Open Manage Submissions and check whether your paper " +
+          "was stored before attempting another upload."
+        );
+
         return;
       }
 
-      setOkMsg("Upload complete. Your submission is now stored.");
-      setSaving(false);
+      if (!resp.ok) {
+        setFieldError(
+          `Upload failed (status ${resp.status}). ${json?.error || ""}`
+        );
+
+        return;
+      }
+
+      uploadBlocked.current = true;
+      setUploadLocked(true);
+
+      setOkMsg(
+        "Upload complete. Your submission is now stored. " +
+        `Submission reference: ${json.submission_id}.`
+      );
+
     } catch (e) {
-      setFieldError(`Upload failed: ${e?.message || String(e)}`);
+      uploadBlocked.current = true;
+      setUploadLocked(true);
+
+      setFieldError(
+        "The upload outcome could not be confirmed. " +
+        "Check Manage Submissions before retrying. " +
+        (e?.message || "")
+      );
+
+    } finally {
+      uploadInProgress.current = false;
       setSaving(false);
     }
   };
@@ -421,7 +470,7 @@ export default function AuthorSubmissionUpload() {
               <div className="flex flex-wrap gap-3 mt-6">
                 <button
                   onClick={uploadSubmission}
-                  disabled={saving}
+                  disabled={saving || uploadLocked}
                   className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm disabled:opacity-50"
                 >
                   {saving ? "Uploading…" : "Upload"}

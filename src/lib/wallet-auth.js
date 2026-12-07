@@ -1,11 +1,11 @@
-import { apiJson } from "./api.js";
+import { rawApiJson } from "./api.js";
 
 import {
     createWalletAuthentication
 } from "./wallet-auth-core.mjs";
 
 const authentication = createWalletAuthentication({
-    request: apiJson,
+    request: rawApiJson,
     getProvider: () => window.ethereum
 });
 
@@ -20,7 +20,7 @@ export const getAuthenticatedContractStatus =
 
 
 const registrationAuthentication = createWalletAuthentication({
-    request: apiJson,
+    request: rawApiJson,
     getProvider: () => window.ethereum,
     purpose: "registration"
 });

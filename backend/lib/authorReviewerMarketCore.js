@@ -1,3 +1,19 @@
+import {
+    createAuthorProposalSnapshot
+} from './services/author-proposal-snapshot.js';
+
+import {
+    ethToWei
+} from './settlement/amounts.js';
+
+import {
+    loadReviewerCoverage
+} from './services/reviewer-market-eligibility.js';
+
+import {
+    loadEligibleJournalRelationships
+} from './services/author-journal-eligibility.js';
+
 // backend/lib/authorReviewerMarketCore.js
 import crypto from "crypto";
 
@@ -24,8 +40,6 @@ function askMatchesBid(ask, bid) {
   if (!divA || !divB || divA !== divB) return false;
 
   const bidSection = normStr(bid.section_code);
-  if (!bidSection) return true;
-
   const askSections = [
     ask.section_code1,
     ask.section_code2,
@@ -37,6 +51,7 @@ function askMatchesBid(ask, bid) {
     .filter(Boolean);
 
   if (!askSections.length) return true;
+  if (!bidSection) return false;
 
   return askSections.includes(bidSection);
 }
@@ -68,7 +83,7 @@ async function loadOpenAuthorBids(q) {
         AND x.submission_id = arb.submission_id
         AND x.status IN ('pending', 'A_accepted', 'R_accepted', 'active')
     )
-    ORDER BY arb.bid_eth DESC, arb.created_at ASC
+    ORDER BY arb.bid_eth DESC, arb.created_at ASC, arb.id ASC
     `
   );
 }
@@ -77,6 +92,7 @@ async function loadOpenReviewerAsks(q) {
   return q(
     `
     SELECT
+      raa.id AS ask_id,
       raa.reviewer_id,
       raa.starting_ask_eth,
       raa.max_gas_price_gwei,
@@ -94,13 +110,14 @@ async function loadOpenReviewerAsks(q) {
       r.orcid_id
     FROM reviewer_author_asks raa
     JOIN reviewers r ON r.id = raa.reviewer_id
-    WHERE NOT EXISTS (
+    WHERE r.is_active = 1
+      AND NOT EXISTS (
       SELECT 1
       FROM author_reviewer_blacklist x
       WHERE x.reviewer_id = raa.reviewer_id
         AND x.status IN ('pending', 'A_accepted', 'R_accepted', 'active')
     )
-    ORDER BY raa.starting_ask_eth ASC, raa.created_at ASC
+    ORDER BY raa.starting_ask_eth ASC, raa.created_at ASC, raa.id ASC
     `
   );
 }
@@ -121,7 +138,9 @@ async function pairExists(q, authorId, reviewerId, submissionId) {
   return rows.length > 0;
 }
 
-async function createPendingProposal(q, bid, ask) {
+async function createPendingProposal(
+    q, bid, ask, snapshot
+) {
   const authorAcceptToken = token();
   const authorRejectToken = token();
   const reviewerAcceptToken = token();
@@ -135,6 +154,7 @@ async function createPendingProposal(q, bid, ask) {
         reviewer_id,
         submission_id,
         agreed_eth,
+        proposal_snapshot_json,
         status,
         status_reason,
         is_permanent,
@@ -148,7 +168,7 @@ async function createPendingProposal(q, bid, ask) {
         last_status_at
       )
     VALUES
-      (?, ?, ?, ?, 'pending', 'market_match', 0, DATE_ADD(NOW(), INTERVAL 48 HOUR), 'system',
+      (?, ?, ?, ?, ?, 'pending', 'market_match', 0, DATE_ADD(NOW(), INTERVAL 48 HOUR), 'system',
        ?, ?, ?, ?, NOW(), NOW())
     `,
     [
@@ -156,12 +176,17 @@ async function createPendingProposal(q, bid, ask) {
       ask.reviewer_id,
       bid.submission_id,
       ask.starting_ask_eth,
+      JSON.stringify(snapshot),
       authorAcceptToken,
       authorRejectToken,
       reviewerAcceptToken,
       reviewerRejectToken,
     ]
   );
+
+  if (result.affectedRows !== 1 || !result.insertId) {
+    throw new Error('author_proposal_insert_failed');
+  }
 
   return {
     id: result.insertId,
@@ -191,28 +216,7 @@ async function sendProposalEmails(q, deps, proposal, bid, ask) {
 
   const author = authorRows[0] || {};
 
-  const termsRows = await q(
-    `
-    SELECT
-      turnaround_days,
-      max_revisions,
-      starting_ask_eth,
-      max_gas_price_gwei,
-      class_code,
-      division_code,
-      section_code1,
-      section_code2,
-      section_code3,
-      section_code4,
-      section_code5
-    FROM reviewer_author_asks
-    WHERE reviewer_id = ?
-    LIMIT 1
-    `,
-    [ask.reviewer_id]
-  );
-
-  const terms = termsRows[0] || {};
+  const terms = ask;
 
   const statsRows = await q(
     `
@@ -227,28 +231,9 @@ async function sendProposalEmails(q, deps, proposal, bid, ask) {
     [ask.reviewer_id]
   );
 
-  const journalRows = await q(
-    `
-    SELECT DISTINCT j.name
-    FROM author_journal_selections ajs
-    JOIN reviewer_journal_contracts rjc
-      ON rjc.journal_id IN (
-        ajs.journal_id1,
-        ajs.journal_id2,
-        ajs.journal_id3
-      )
-    JOIN journals j
-      ON j.id = rjc.journal_id
-    WHERE ajs.author_id = ?
-      AND ajs.submission_id = ?
-      AND rjc.reviewer_id = ?
-      AND rjc.contract_status = 'active'
-    ORDER BY j.name ASC
-    `,
-    [bid.author_id, bid.submission_id, ask.reviewer_id]
-  );
-
-  const journalNames = journalRows.map((r) => r.name).filter(Boolean);
+  const journalNames = (
+    proposal.eligibleJournals || []
+  ).map(row => row.name).filter(Boolean);
 
   const stats = statsRows[0] || {};
 
@@ -263,7 +248,7 @@ const reviewerRejectUrl = `${apiBase}/api/proposals/author-reviewer/reviewer/rej
 
 const reviewerAbstractUrl = `${apiBase}/api/proposals/author-reviewer/reviewer/abstract?token=${proposal.reviewerAcceptToken}`;
 
-const agreedEth = Number(ask.starting_ask_eth);
+const agreedEth = String(ask.starting_ask_eth);
 
   if (reviewerEmail) {
     await sendMail(
@@ -272,14 +257,14 @@ const agreedEth = Number(ask.starting_ask_eth);
       [
         "A compatible author bid has matched your reviewer ask.",
         "",
-        `Submission title: ${bid.title || "Untitled submission"}`,
+        `Submission title: ${bid.submission_name || "Untitled submission"}`,
         "",
         `Abstract file: ${bid.abstract_name || "No abstract file available."}`,
         "",
         "View abstract:",
         reviewerAbstractUrl,
         "",
-        `Agreed reviewer price: ${Number.isFinite(agreedEth) ? agreedEth : ask.starting_ask_eth} ETH`,
+        `Agreed reviewer price: ${agreedEth} ETH`,
         "",
         "Accept:",
         reviewerAcceptUrl,
@@ -303,12 +288,12 @@ const agreedEth = Number(ask.starting_ask_eth);
         "A compatible reviewer ask has matched your author bid.",
         "",
         `Reviewer: ${ask.nickname || "Reviewer"}`,
-        `Agreed reviewer price: ${Number.isFinite(agreedEth) ? agreedEth : ask.starting_ask_eth} ETH`,
+        `Agreed reviewer price: ${agreedEth} ETH`,
         "",
 
         "Reviewer terms:",
-        `Turnaround time: ${terms.turnaround_days || ask.turnaround_days || "N/A"} days`,
-        `Maximum revisions: ${terms.max_revisions || ask.max_revisions || "N/A"}`,
+        `Turnaround time: ${terms.turnaround_days ?? "N/A"} days`,
+        `Maximum revisions: ${terms.max_revisions ?? "N/A"}`,
         "",
         "Reviewer history:",
         "",
@@ -331,27 +316,14 @@ const agreedEth = Number(ask.starting_ask_eth);
   }
 }
 
-async function reviewerHasActiveJournalContract(q, reviewerId, authorId, submissionId) {
-  const rows = await q(
-    `
-    SELECT 1
-    FROM author_journal_selections ajs
-    JOIN reviewer_journal_contracts rjc
-      ON rjc.journal_id IN (
-        ajs.journal_id1,
-        ajs.journal_id2,
-        ajs.journal_id3
-      )
-    WHERE ajs.author_id = ?
-      AND ajs.submission_id = ?
-      AND rjc.reviewer_id = ?
-      AND rjc.contract_status = 'active'
-    LIMIT 1
-    `,
-    [authorId, submissionId, reviewerId]
-  );
+async function reviewerHasActiveJournalContract(
+    q, reviewerId, authorId, submissionId
+) {
+    const rows = await loadEligibleJournalRelationships(
+        q, reviewerId, authorId, submissionId
+    );
 
-  return rows.length > 0;
+    return rows.length > 0;
 }
 
 async function findBestMatch(q) {
@@ -359,13 +331,8 @@ async function findBestMatch(q) {
   const asks = await loadOpenReviewerAsks(q);
 
   for (const bid of bids) {
-    const bidEth = Number(bid.bid_eth);
-    if (!Number.isFinite(bidEth)) continue;
-
     for (const ask of asks) {
-      const askEth = Number(ask.starting_ask_eth);
-      if (!Number.isFinite(askEth)) continue;
-      if (askEth > bidEth) continue;
+      if (!pricesCross(bid, ask)) continue;
 
       if (!askMatchesBid(ask, bid)) continue;
 
@@ -392,45 +359,273 @@ async function findBestMatch(q) {
   return null;
 }
 
-export async function runAuthorReviewerMarketMaker(db, deps = {}) {
-  const q = getQ(db);
-  let tradesCreated = 0;
-  const proposals = [];
+export function pricesCross(bid, ask) {
+  try {
+    const bidWei = ethToWei(String(bid.bid_eth));
+    const askWei = ethToWei(String(ask.starting_ask_eth));
 
-  while (true) {
-    const match = await findBestMatch(q);
-    if (!match) break;
+    return askWei > 0n && bidWei >= askWei;
+  } catch {
+    return false;
+  }
+}
 
-    const proposal = await createPendingProposal(q, match.bid, match.ask);
+export async function commitAuthorMarketMatch(pool, match) {
+  const conn = await pool.getConnection();
 
-    await q(
-      `DELETE FROM author_reviewer_bids
-       WHERE id = ?`,
-      [match.bid.bid_id]
+  const q = async (sql, params = []) => {
+    const [rows] = await conn.query(sql, params);
+    return rows;
+  };
+
+  let open = false;
+  let committing = false;
+  let destroyed = false;
+
+  async function skip() {
+    await conn.rollback();
+    open = false;
+    return null;
+  }
+
+  try {
+    await conn.beginTransaction();
+    open = true;
+
+    // Global lock order: author, reviewer, market orders.
+    const authors = await q(
+      `SELECT id FROM authors
+       WHERE id = ? FOR UPDATE`,
+      [match.bid.author_id]
     );
 
-    await q(
-      `DELETE FROM reviewer_author_asks
-       WHERE reviewer_id = ?`,
+    if (authors.length !== 1) return await skip();
+
+    const reviewers = await q(
+      `SELECT id, nickname, email, orcid_id
+       FROM reviewers
+       WHERE id = ? AND is_active = 1
+       FOR UPDATE`,
       [match.ask.reviewer_id]
     );
 
+    if (reviewers.length !== 1) return await skip();
+
+    const bids = await q(
+      `SELECT arb.*, arb.id AS bid_id,
+              s.paper_original_name AS submission_name,
+              s.abstract_original_name AS abstract_name,
+              s.class_code AS actual_class_code,
+              s.division_code AS actual_division_code,
+              s.section_code AS actual_section_code
+       FROM author_reviewer_bids arb
+       JOIN submissions s
+         ON s.id = arb.submission_id
+        AND s.author_id = arb.author_id
+       WHERE arb.id = ?
+         AND arb.author_id = ?
+         AND arb.submission_id = ?
+       FOR UPDATE`,
+      [
+        match.bid.bid_id,
+        match.bid.author_id,
+        match.bid.submission_id
+      ]
+    );
+
+    const asks = await q(
+      `SELECT *, id AS ask_id
+       FROM reviewer_author_asks
+       WHERE id = ? AND reviewer_id = ?
+       FOR UPDATE`,
+      [match.ask.ask_id, match.ask.reviewer_id]
+    );
+
+    if (bids.length !== 1 || asks.length !== 1) {
+      return await skip();
+    }
+
+    const bid = bids[0];
+
+    const ask = {
+      ...asks[0],
+      nickname: reviewers[0].nickname,
+      email: reviewers[0].email,
+      orcid_id: reviewers[0].orcid_id
+    };
+
+    for (const field of [
+      'class_code', 'division_code', 'section_code'
+    ]) {
+      if (
+        normStr(bid[field]) !==
+        normStr(bid['actual_' + field])
+      ) {
+        return await skip();
+      }
+    }
+
+    if (!pricesCross(bid, ask) ||
+        !askMatchesBid(ask, bid)) {
+      return await skip();
+    }
+
+    const engagements = await q(
+      `SELECT id
+       FROM author_reviewer_blacklist
+       WHERE status IN (
+         'pending', 'A_accepted', 'R_accepted', 'active'
+       )
+       AND (author_id = ? OR reviewer_id = ?)
+       FOR UPDATE`,
+      [bid.author_id, ask.reviewer_id]
+    );
+
+    if (engagements.length) return await skip();
+
+    const contracts = await q(
+      `SELECT id
+       FROM author_reviewer_contracts
+       WHERE contract_status = 'active'
+         AND (author_id = ? OR reviewer_id = ?)
+       FOR UPDATE`,
+      [bid.author_id, ask.reviewer_id]
+    );
+
+    if (contracts.length) return await skip();
+
+    if (await pairExists(
+      q, bid.author_id, ask.reviewer_id, bid.submission_id
+    )) {
+      return await skip();
+    }
+
+    const coverage = await loadReviewerCoverage(
+      q, ask.reviewer_id, ask, { lock: true }
+    );
+
+    if (!coverage.eligible) return await skip();
+
+    const eligibleJournals =
+      await loadEligibleJournalRelationships(
+        q,
+        ask.reviewer_id,
+        bid.author_id,
+        bid.submission_id,
+        { lock: true }
+      );
+
+    if (!eligibleJournals.length) return await skip();
+
+    const snapshot = createAuthorProposalSnapshot(
+      bid, ask, eligibleJournals
+    );
+
+    const proposal = await createPendingProposal(
+      q, bid, ask, snapshot
+    );
+
+    const removedBid = await q(
+      `DELETE FROM author_reviewer_bids
+       WHERE id = ? AND author_id = ?`,
+      [bid.bid_id, bid.author_id]
+    );
+
+    const removedAsk = await q(
+      `DELETE FROM reviewer_author_asks
+       WHERE id = ? AND reviewer_id = ?`,
+      [ask.ask_id, ask.reviewer_id]
+    );
+
+    if (
+      removedBid.affectedRows !== 1 ||
+      removedAsk.affectedRows !== 1
+    ) {
+      throw new Error('author_market_order_removal_failed');
+    }
+
+    committing = true;
+    await conn.commit();
+    open = false;
+
+    return {
+      bid,
+      ask,
+      proposal: {
+        ...proposal,
+        eligibleJournals
+      }
+    };
+
+  } catch (err) {
+    if (committing || !open) {
+      conn.destroy();
+      destroyed = true;
+    } else {
+      try {
+        await conn.rollback();
+      } catch {
+        conn.destroy();
+        destroyed = true;
+      }
+    }
+
+    throw err;
+
+  } finally {
+    if (!destroyed) conn.release();
+  }
+}
+
+export async function runAuthorReviewerMarketMaker(db, deps = {}) {
+  const q = getQ(db);
+  const pool = db.promise();
+  const proposals = [];
+
+  // Bound stale-candidate retries.
+  let stale = 0;
+
+  while (stale < 3) {
+    const match = await findBestMatch(q);
+    if (!match) break;
+
+    const committed = await commitAuthorMarketMatch(
+      pool, match
+    );
+
+    if (!committed) {
+      stale++;
+      continue;
+    }
+
+    stale = 0;
+
+    const { proposal, bid, ask } = committed;
+
     proposals.push({
       proposal_id: proposal.id,
-      author_id: match.bid.author_id,
-      reviewer_id: match.ask.reviewer_id,
-      submission_id: match.bid.submission_id,
-      agreed_eth: match.ask.starting_ask_eth,
+      author_id: bid.author_id,
+      reviewer_id: ask.reviewer_id,
+      submission_id: bid.submission_id,
+      agreed_eth: ask.starting_ask_eth
     });
 
-    await sendProposalEmails(q, deps, proposal, match.bid, match.ask);
-
-    tradesCreated++;
+    // Notification failures cannot undo committed matches.
+    try {
+      await sendProposalEmails(
+        q, deps, proposal, bid, ask
+      );
+    } catch (err) {
+      console.error(
+        '[authorMarket] committed proposal notification failed',
+        { proposalId: proposal.id, code: err.code }
+      );
+    }
   }
 
   return {
     ok: true,
-    tradesCreated,
-    proposals,
+    tradesCreated: proposals.length,
+    proposals
   };
 }

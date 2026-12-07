@@ -51,7 +51,7 @@ for (const path of PROPOSAL_DECISION_PATHS) {
         assert.ok(res.body.includes(`action="/api/proposals${path}"`));
         assert.ok(res.body.includes('value="test-token"'));
         assert.equal(res.headers["Cache-Control"], "no-store");
-        assert.equal(res.headers["Referrer-Policy"], "no-referrer");
+        assert.equal(res.headers["Referrer-Policy"], "same-origin");
 
         assert.ok(source.includes(
             `router.get("${path}", proposalConfirmation("${path}"));`

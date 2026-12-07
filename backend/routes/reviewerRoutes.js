@@ -1,4 +1,13 @@
 import {
+    decideJournalProposal
+} from "../lib/services/journal-proposal-decision.js";
+
+import {
+    buildReviewerMarketView
+} from "../lib/services/journal-market-eligibility.js";
+
+import { loadReviewerCoverage } from "../lib/services/reviewer-market-eligibility.js";
+import {
     createEmailVerificationToken,
     isValidEmailVerificationToken
 } from "../lib/services/email-verification-token.js";
@@ -1028,54 +1037,33 @@ const marketResult = await runAuthorReviewerMarketMaker(db, {
   router.get("/reviewer/market/view", requireReviewer, async (req, res) => {
     try {
       const reviewerId = req.reviewerId;
+
       if (!reviewerId) {
-        return res.status(401).json({ ok: false, error: "unauthorized" });
+        return res.status(401).json({
+          ok: false,
+          error: "unauthorized"
+        });
       }
 
-      // 1) Load this reviewer's active bid from reviewer_market_bids
-      const actorBids = await q(
-        `SELECT
-           reviewer_id,
-           percent_to_journal,
-           max_gas_price_gwei,
-           class_code,
-           division_code,
-           section_code1,
-           section_code2,
-           section_code3,
-           section_code4,
-           section_code5
+      // Preserve the existing market clearing mechanism.
+      const initialBids = await q(
+        `SELECT class_code, division_code
          FROM reviewer_market_bids
          WHERE reviewer_id = ?
-         ORDER BY created_at DESC
          LIMIT 1`,
         [reviewerId]
       );
 
-      const actorBid = actorBids[0] || null;
-      const actorInMarket = !!actorBid;
+      if (initialBids.length) {
+        await clearSegmentForCodes(
+          db,
+          initialBids[0].class_code,
+          initialBids[0].division_code,
+          { sendMail, BASE_URL }
+        );
+      }
 
-      let subjectContext = null;
-      if (actorBid) {
-        subjectContext = {
-          class_code: actorBid.class_code,
-          division_code: actorBid.division_code,
-          section_code1: actorBid.section_code1,
-          section_code2: actorBid.section_code2,
-          section_code3: actorBid.section_code3,
-          section_code4: actorBid.section_code4,
-          section_code5: actorBid.section_code5,
-        };
-      }
-      // 🔴 NEW: if we know the subject segment, run the matcher for that segment
-      if (subjectContext) {
-        await clearSegmentForCodes(db, subjectContext.class_code, subjectContext.division_code, {
-          sendMail,
-          BASE_URL,
-        });
-      }
-      // 🔴 END NEW
-      // 2) All reviewer bids; filter by subject compatibility to compute global highest bid
+      // Read the order book AFTER clearing.
       const allBids = await q(
         `SELECT
            reviewer_id,
@@ -1091,25 +1079,32 @@ const marketResult = await runAuthorReviewerMarketMaker(db, {
          FROM reviewer_market_bids`
       );
 
-      let filteredBids = allBids;
-      if (subjectContext) {
-        filteredBids = allBids.filter((row) =>
-          subjectsCompatible(subjectContext, row)
-        );
-      }
+      const actorBid = allBids.find(
+        row => String(row.reviewer_id) === String(reviewerId)
+      ) || null;
 
-      let highestBidPct = null;
-      for (const row of filteredBids) {
-        const pct = row.percent_to_journal != null
-          ? Number(row.percent_to_journal)
-          : null;
-        if (pct == null || !Number.isFinite(pct)) continue;
-        if (highestBidPct === null || pct > highestBidPct) {
-          highestBidPct = pct;
-        }
-      }
+      // Outside the market, use latest reviewer terms.
+      const termsRows = actorBid ? [] : await q(
+        `SELECT
+           reviewer_id,
+           percent_to_journal,
+           max_gas_price_gwei,
+           class_code,
+           division_code,
+           section_code1,
+           section_code2,
+           section_code3,
+           section_code4,
+           section_code5
+         FROM reviewer_terms
+         WHERE reviewer_id = ?
+         ORDER BY version DESC, id DESC
+         LIMIT 1`,
+        [reviewerId]
+      );
 
-      // 3) Journal asks, excluding blacklist pairs for *this* reviewer
+      const reviewer = actorBid || termsRows[0] || null;
+
       const allAsks = await q(
         `SELECT
            a.journal_id,
@@ -1123,55 +1118,51 @@ const marketResult = await runAuthorReviewerMarketMaker(db, {
            a.section_code4,
            a.section_code5
          FROM journal_market_asks a
-         WHERE NOT EXISTS (
-           SELECT 1
-           FROM reviewer_journal_blacklist x
-           WHERE x.reviewer_id = ?
-             AND x.journal_id = a.journal_id
-             AND x.released_at IS NULL         )`,
-        [reviewerId]
+         JOIN journals j ON j.id = a.journal_id
+         WHERE j.status IN ('draft', 'active')`
       );
 
-      let filteredAsks = allAsks;
-      if (subjectContext) {
-        filteredAsks = allAsks.filter((row) =>
-          subjectsCompatible(subjectContext, row)
-        );
-      }
+      // Existing contracts provide classification evidence
+      // until proposal classification snapshots are installed.
+      const relationships = await q(
+        `SELECT
+           b.reviewer_id,
+           b.journal_id,
+           b.status,
+           b.released_at,
+           b.classification_json,
+           c.categories_json
+         FROM reviewer_journal_blacklist b
+         LEFT JOIN reviewer_journal_contracts c
+           ON c.created_from_blacklist_id = b.id
+         WHERE b.released_at IS NULL`
+      );
 
-      let lowestAskPct = null;
-      for (const row of filteredAsks) {
-        const pct = row.percent_to_journal != null
-          ? Number(row.percent_to_journal)
-          : null;
-        if (pct == null || !Number.isFinite(pct)) continue;
-        if (lowestAskPct === null || pct < lowestAskPct) {
-          lowestAskPct = pct;
-        }
-      }
-
-      const actorBidPct = actorBid
-        ? Number(actorBid.percent_to_journal)
-        : null;
-
-      const actorInTheMoney =
-        actorInMarket &&
-        highestBidPct !== null &&
-        actorBidPct === highestBidPct;
+      const marketView = buildReviewerMarketView({
+        reviewer,
+        actorBid,
+        bids: allBids,
+        asks: allAsks,
+        relationships
+      });
 
       return res.json({
         ok: true,
-        actorInMarket,
-        actorBidPct,
-        highestBidPct,
-        lowestAskPct,
-        actorInTheMoney,
+        ...marketView
       });
+
     } catch (e) {
-      console.error("GET /reviewer/market/view error:", e);
-      return res.status(500).json({ ok: false, error: "server_error" });
+      console.error(
+        "GET /reviewer/market/view error:", e
+      );
+
+      return res.status(500).json({
+        ok: false,
+        error: "server_error"
+      });
     }
   });
+
 
 // This can go into your router (e.g., in `journalRoutes.js` or `reviewerRoutes.js`)
 
@@ -1219,113 +1210,65 @@ router.post(
   requireReviewer,
   async (req, res) => {
     try {
+
+      const proposalId = String(req.params.id || "");
       const reviewerId = req.reviewerId;
+
       if (!reviewerId) {
-        return res.status(401).json({ ok: false, error: "unauthorized" });
-      }
-
-      const proposalId = Number(req.params.id || 0);
-      if (!Number.isFinite(proposalId) || proposalId <= 0) {
-        return res.status(400).json({ ok: false, error: "invalid_proposal_id" });
-      }
-
-      const row = await loadProposalForReviewer(proposalId, reviewerId);
-      if (!row) {
-        return res.status(404).json({ ok: false, error: "proposal_not_found" });
-      }
-
-      const { status, status_reason } = row;
-
-      // Safety: if already active or blacklisted, no further change.
-      if (status === "active") {
-        return res.json({
-          ok: true,
-          status,
-          status_reason,
-          message: "This contract is already active.",
-        });
-      }
-      if (status === "blacklisted") {
-        return res.json({
-          ok: true,
-          status,
-          status_reason,
-          message:
-            "This proposal has already been rejected/blacklisted. Your acceptance cannot change it.",
+        return res.status(401).json({
+          ok: false, error: "unauthorized"
         });
       }
 
-            // Transitions
-      if (status === "pending") {
-        // First vote: Reviewer accepts
-        await q(
-          `
-          UPDATE reviewer_journal_blacklist
-          SET status = 'R_accepted'
-          WHERE id = ?
-          `,
-          [proposalId]
-        );
-
-        // TODO: send email to journal: "Reviewer accepted, waiting on you."
-        return res.json({
-          ok: true,
-          status: "R_accepted",
-          status_reason,
-          message: "You have accepted. Waiting for the journal to decide.",
+      if (!/^[1-9][0-9]*$/.test(proposalId)) {
+        return res.status(400).json({
+          ok: false, error: "invalid_proposal_id"
         });
       }
 
-      if (status === "J_accepted") {
-        // Second vote: Journal already accepted, so this completes the trade
-        await q(
-          `
-          UPDATE reviewer_journal_blacklist
-          SET status = 'active', status_reason = ''
-          WHERE id = ?
-          `,
-          [proposalId]
-        );
+      const identity = { proposalId, reviewerId };
 
-        // ✅ NEW: once trade is active, journal is no longer "draft"
-        await q(
-          `
-          UPDATE journals
-          SET status='active', updated_at=NOW()
-          WHERE id = ? AND status='draft'
-          `,
-          [row.journal_id]
-        );
+      const result = await decideJournalProposal(
+        db.promise(),
+        {
+          ...identity,
+          role: "reviewer",
+          accepted: true
+        }
+      );
 
-        // TODO: send email to both parties: "Contract is now active."
-        return res.json({
-          ok: true,
-          status: "active",
-          status_reason: "",
-          message: "Both sides have accepted. The contract is now active.",
-        });
-      }
+      const messages = {
+        active: "The contract is now active.",
+        blacklisted: "The pair is mutually blacklisted.",
+        R_accepted: "Reviewer acceptance recorded.",
+        J_accepted: "Journal acceptance recorded."
+      };
 
-      if (status === "R_accepted") {
-        // Already accepted by reviewer
-        return res.json({
-          ok: true,
-          status,
-          status_reason,
-          message: "You have already accepted this proposal.",
-        });
-      }
-
-      // Any other unexpected status: just echo
       return res.json({
         ok: true,
-        status,
-        status_reason,
-        message: "No state change for this proposal.",
+        ...result,
+        message: messages[result.status]
       });
+
     } catch (err) {
-      console.error("POST /reviewer/proposals/:id/accept error:", err);
-      return res.status(500).json({ ok: false, error: "server_error" });
+      const statuses = {
+        proposal_not_found: 404,
+        proposal_expired: 409,
+        journal_pair_blacklisted: 409
+      };
+
+      const status = statuses[err.message] || 500;
+
+      if (status === 500) {
+        console.error("Journal proposal decision:", err);
+      }
+
+      return res.status(status).json({
+        ok: false,
+        error: status === 500
+          ? "server_error"
+          : err.message
+      });
     }
   }
 );
@@ -1335,105 +1278,65 @@ router.post(
   requireReviewer,
   async (req, res) => {
     try {
+
+      const proposalId = String(req.params.id || "");
       const reviewerId = req.reviewerId;
+
       if (!reviewerId) {
-        return res.status(401).json({ ok: false, error: "unauthorized" });
-      }
-
-      const proposalId = Number(req.params.id || 0);
-      if (!Number.isFinite(proposalId) || proposalId <= 0) {
-        return res.status(400).json({ ok: false, error: "invalid_proposal_id" });
-      }
-
-      const row = await loadProposalForReviewer(proposalId, reviewerId);
-      if (!row) {
-        return res.status(404).json({ ok: false, error: "proposal_not_found" });
-      }
-
-      const { status, status_reason } = row;
-
-      // If already active, we don't let them "retro-reject"
-      if (status === "active") {
-        return res.json({
-          ok: true,
-          status,
-          status_reason,
-          message:
-            "This contract is already active. Rejection is no longer possible.",
+        return res.status(401).json({
+          ok: false, error: "unauthorized"
         });
       }
 
-      if (status === "blacklisted") {
-        return res.json({
-          ok: true,
-          status,
-          status_reason,
-          message: "This proposal is already blacklisted.",
+      if (!/^[1-9][0-9]*$/.test(proposalId)) {
+        return res.status(400).json({
+          ok: false, error: "invalid_proposal_id"
         });
       }
 
-      if (status === "pending") {
-        // Simple: reviewer kills it first
-        await q(
-          `
-          UPDATE reviewer_journal_blacklist
-          SET status = 'blacklisted', status_reason = 'R_rejected'
-          WHERE id = ?
-          `,
-          [proposalId]
-        );
-        // TODO: send email to journal: "Reviewer has rejected the proposal."
-        return res.json({
-          ok: true,
-          status: "blacklisted",
-          status_reason: "R_rejected",
-          message: "You have rejected this proposal. The pair is now blacklisted.",
-        });
-      }
+      const identity = { proposalId, reviewerId };
 
-      if (status === "J_accepted") {
-        // Journal already accepted; now reviewer rejects → both
-        await q(
-          `
-          UPDATE reviewer_journal_blacklist
-          SET status = 'blacklisted',
-              status_reason = 'both'
-          WHERE id = ?
-          `,
-          [proposalId]
-        );
-        // TODO: send email to both sides: "Proposal rejected after journal accepted."
-        return res.json({
-          ok: true,
-          status: "blacklisted",
-          status_reason: "both",
-          message:
-            "You have rejected this proposal after the journal accepted. The pair is now blacklisted.",
-        });
-      }
+      const result = await decideJournalProposal(
+        db.promise(),
+        {
+          ...identity,
+          role: "reviewer",
+          accepted: false
+        }
+      );
 
-      if (status === "R_accepted") {
-        // They accepted before; now attempt to reject.
-        // Per our agreement: once accepted, we do not allow a “flip”.
-        return res.json({
-          ok: true,
-          status,
-          status_reason,
-          message:
-            "You have already accepted this proposal. It cannot be rejected now.",
-        });
-      }
+      const messages = {
+        active: "The contract is now active.",
+        blacklisted: "The pair is mutually blacklisted.",
+        R_accepted: "Reviewer acceptance recorded.",
+        J_accepted: "Journal acceptance recorded."
+      };
 
-      // Anything else: no change
       return res.json({
         ok: true,
-        status,
-        status_reason,
-        message: "No state change for this proposal.",
+        ...result,
+        message: messages[result.status]
       });
+
     } catch (err) {
-      console.error("POST /reviewer/proposals/:id/reject error:", err);
-      return res.status(500).json({ ok: false, error: "server_error" });
+      const statuses = {
+        proposal_not_found: 404,
+        proposal_expired: 409,
+        journal_pair_blacklisted: 409
+      };
+
+      const status = statuses[err.message] || 500;
+
+      if (status === 500) {
+        console.error("Journal proposal decision:", err);
+      }
+
+      return res.status(status).json({
+        ok: false,
+        error: status === 500
+          ? "server_error"
+          : err.message
+      });
     }
   }
 );
@@ -1599,8 +1502,46 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
   // --- POST /api/reviewer/author-market/ask ------------------------------
   // Publish latest reviewer_terms into reviewer_author_asks
   router.post("/reviewer/author-market/ask", requireReviewer, async (req, res) => {
+    let conn;
     try {
       const reviewerId = req.reviewerId;
+
+      conn = await dbp.getConnection();
+      await conn.beginTransaction();
+
+      const q = async (sql, params = []) =>
+        (await conn.query(sql, params))[0];
+
+      const reviewers = await q(
+        `SELECT id FROM reviewers
+         WHERE id = ? AND is_active = 1
+         FOR UPDATE`,
+        [reviewerId]
+      );
+
+      if (reviewers.length !== 1) {
+        await conn.rollback();
+        return res.status(403).json({
+          ok: false,
+          error: "reviewer_not_active"
+        });
+      }
+
+      const activeContracts = await q(
+        `SELECT id FROM author_reviewer_contracts
+         WHERE reviewer_id = ?
+           AND contract_status = 'active'
+         FOR UPDATE`,
+        [reviewerId]
+      );
+
+      if (activeContracts.length) {
+        await conn.rollback();
+        return res.status(409).json({
+          ok: false,
+          error: "reviewer_engaged"
+        });
+      }
 
       // Reviewer cannot enter author market while engaged/pending elsewhere
       const engagedRows = await q(
@@ -1613,6 +1554,7 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
       );
 
       if (engagedRows.length) {
+        await conn.rollback();
         return res.status(409).json({
           ok: false,
           error: "reviewer_engaged",
@@ -1643,6 +1585,7 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
       );
 
       if (!termsRows.length) {
+        await conn.rollback();
         return res.status(400).json({
           ok: false,
           error: "no_terms_found",
@@ -1651,6 +1594,25 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
       }
 
       const t = termsRows[0];
+
+      const coverage = await loadReviewerCoverage(
+        q, reviewerId, t, { lock: true }
+      );
+
+      if (!coverage.eligible) {
+        await conn.rollback();
+        return res.status(409).json({
+          ok: false,
+          error: "reviewer_journal_classification_required",
+          reason: coverage.reason,
+          message:
+            "You must hold an active journal contract covering " +
+            "your offered classification before entering the " +
+            "reviewer-author market. Please obtain a compatible " +
+            "contract through the reviewer-journal market."
+        });
+      }
+
 
       // One active ask per reviewer: replace existing
       await q(`DELETE FROM reviewer_author_asks WHERE reviewer_id = ?`, [reviewerId]);
@@ -1688,6 +1650,10 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
         ]
       );
 
+      await conn.commit();
+      conn.release();
+      conn = null;
+
       await ensureReviewerSelfAuthorBlacklist(reviewerId);
 
       const marketResult = await runAuthorReviewerMarketMaker(db, {
@@ -1697,8 +1663,18 @@ async function ensureReviewerSelfAuthorBlacklist(reviewerId) {
 
       return res.json({ ok: true });
     } catch (e) {
+      if (conn) {
+        try {
+          await conn.rollback();
+        } catch {
+          conn.destroy();
+          conn = null;
+        }
+      }
       console.error("POST /reviewer/author-market/ask error:", e);
       return res.status(500).json({ ok: false, error: "server_error" });
+    } finally {
+      if (conn) conn.release();
     }
   });
 
@@ -2194,6 +2170,25 @@ for (const row of allAskRows) {
           });
         }
 
+        const [engagements] = await conn.query(
+          `SELECT id FROM author_reviewer_blacklist
+           WHERE reviewer_id = ?
+             AND status IN
+                 ('pending', 'A_accepted', 'R_accepted', 'active')
+           FOR UPDATE`,
+          [reviewerId]
+        );
+
+        if (engagements.length) {
+          await conn.rollback();
+          return res.status(409).json({
+            ok: false,
+            error: "outstanding_author_engagement",
+            message:
+              "Resolve your outstanding author proposal before terminating a journal contract."
+          });
+        }
+
         // Lock only the selected active journal contract.
         const [contracts] = await conn.query(
           `SELECT id, journal_id, created_from_blacklist_id
@@ -2269,6 +2264,39 @@ for (const row of allAskRows) {
           });
         }
 
+        const q = async (sql, params = []) =>
+          (await conn.query(sql, params))[0];
+
+        const asks = await q(
+          `SELECT *
+           FROM reviewer_author_asks
+           WHERE reviewer_id = ?
+           FOR UPDATE`,
+          [reviewerId]
+        );
+
+        let authorAskWithdrawn = false;
+
+        if (asks.length) {
+          const coverage = await loadReviewerCoverage(
+            q, reviewerId, asks[0], { lock: true }
+          );
+
+          if (!coverage.eligible) {
+            const result = await q(
+              `DELETE FROM reviewer_author_asks
+               WHERE id = ? AND reviewer_id = ?`,
+              [asks[0].id, reviewerId]
+            );
+
+            if (result.affectedRows !== 1) {
+              throw new Error("Unsupported ask withdrawal failed");
+            }
+
+            authorAskWithdrawn = true;
+          }
+        }
+
         await conn.commit();
 
         // Require a new wallet verification for another termination.
@@ -2277,6 +2305,7 @@ for (const row of allAskRows) {
         return res.json({
           ok: true,
           terminated: true,
+          authorAskWithdrawn,
           contractId,
         });
       } catch (err) {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ---------- CONFIG ----------
-FTP_HOST="ftp.alexandriareview.org"
+FTP_HOST="s2934.can1.stableserver.net"
 FTP_USER="alexandr"
 REMOTE_DIR="/public_html"
 LOCAL_DIR="dist"  # vite output
@@ -23,7 +23,12 @@ echo "Deploying $LOCAL_DIR -> $FTP_HOST:$REMOTE_DIR"
 # ---------- DEPLOY ----------
 lftp -u "$FTP_USER","$FTP_PASS" "$FTP_HOST" <<EOF
 set ftp:passive-mode on
-set ftp:ssl-allow no
+set ftp:ssl-allow yes
+set ftp:ssl-force yes
+set ftp:ssl-protect-data yes
+set ftp:ssl-protect-list yes
+set ssl:verify-certificate yes
+set ssl:check-hostname yes
 set net:max-retries 2
 set net:timeout 30
 set xfer:clobber on
@@ -32,8 +37,13 @@ set cmd:fail-exit true
 lcd $LOCAL_DIR
 cd $REMOTE_DIR
 
-# Reverse mirror: push local -> remote, delete stale files
-mirror -R --delete --verbose --parallel=4 . .
+# Reverse mirror: retain existing remote files
+# Upload versioned assets before activating the frontend.
+mirror -R --verbose --parallel=2 assets assets
+
+# Upload the entry point last.
+put index.html -o index.html.ar-new
+mv index.html.ar-new index.html
 
 bye
 EOF

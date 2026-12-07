@@ -1,3 +1,4 @@
+import ProtectedWalletPage from "./components/ProtectedWalletPage.jsx";
 // src/App.jsx
 import React, { Suspense, lazy } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, Link } from "react-router-dom";
@@ -87,32 +88,32 @@ export default function App() {
             {/* Author flow */}
             <Route path="/author/landing" element={<AuthorLandingPage />} />
             <Route path="/author/author-orcid-callback" element={<AuthorOrcidCallback />} />
-            <Route path="/author-dashboard" element={<AuthorDashboardPage />} />
+            <Route path="/author-dashboard" element={<ProtectedWalletPage key="AuthorDashboardPage" role="author"><AuthorDashboardPage /></ProtectedWalletPage>} />
             <Route path="/author" element={<Navigate to="/author/landing" replace />} />
-            <Route path="/author/submission" element={<AuthorSubmissionPage />} />
-            <Route path="/author/market" element={<AuthorMarketPage />} />
-            <Route path="/author/manage-submissions" element={<AuthorManageSubmissions />} />
-            <Route path="/author/browse-market" element={<AuthorBrowseMarket />} />
-            <Route path="/author/submission-upload" element={<AuthorSubmissionUpload />} />
-            <Route path="/author/funding" element={<AuthorFundingPage />} />
-            <Route path="/author/terms" element={<AuthorTermsPage />} />
-            <Route path="/author/journal-selection" element={<AuthorJournalSelection />} />
-            <Route path="/author/manage-bid" element={<AuthorManageBid />} />
-            <Route path="/author/revision-upload" element={<AuthorRevisionUploadPage />} />
+            <Route path="/author/submission" element={<ProtectedWalletPage key="AuthorSubmissionPage" role="author"><AuthorSubmissionPage /></ProtectedWalletPage>} />
+            <Route path="/author/market" element={<ProtectedWalletPage key="AuthorMarketPage" role="author"><AuthorMarketPage /></ProtectedWalletPage>} />
+            <Route path="/author/manage-submissions" element={<ProtectedWalletPage key="AuthorManageSubmissions" role="author"><AuthorManageSubmissions /></ProtectedWalletPage>} />
+            <Route path="/author/browse-market" element={<ProtectedWalletPage key="AuthorBrowseMarket" role="author"><AuthorBrowseMarket /></ProtectedWalletPage>} />
+            <Route path="/author/submission-upload" element={<ProtectedWalletPage key="AuthorSubmissionUpload" role="author"><AuthorSubmissionUpload /></ProtectedWalletPage>} />
+            <Route path="/author/funding" element={<ProtectedWalletPage key="AuthorFundingPage" role="author"><AuthorFundingPage /></ProtectedWalletPage>} />
+            <Route path="/author/terms" element={<ProtectedWalletPage key="AuthorTermsPage" role="author"><AuthorTermsPage /></ProtectedWalletPage>} />
+            <Route path="/author/journal-selection" element={<ProtectedWalletPage key="AuthorJournalSelection" role="author"><AuthorJournalSelection /></ProtectedWalletPage>} />
+            <Route path="/author/manage-bid" element={<ProtectedWalletPage key="AuthorManageBid" role="author"><AuthorManageBid /></ProtectedWalletPage>} />
+            <Route path="/author/revision-upload" element={<ProtectedWalletPage key="AuthorRevisionUploadPage" role="author"><AuthorRevisionUploadPage /></ProtectedWalletPage>} />
 
             {/* Reviewer */}
             <Route path="/reviewer/landing" element={<ReviewerLandingPage />} />
             <Route path="/reviewer" element={<Navigate to="/reviewer/landing" replace />} />
             <Route path="/reviewer/register" element={<ReviewerRegistrationPage />} />
             <Route path="/reviewer/reviewer-orcid-callback" element={<ReviewerOrcidCallback />} />
-            <Route path="/reviewer-dashboard" element={<ReviewerDashboardPage />} />
-            <Route path="/reviewer/terms" element={<ReviewerTermsMaintenance />} />
-            <Route path="/reviewer/market" element={<ReviewerMarketPage />} />
-            <Route path="/reviewer/journal-contracts" element={<ReviewerJournalContractsPage />} />
-            <Route path="/reviewer/author-market" element={<ReviewerAuthorMarketPage />} />
-            <Route path="/reviewer/reviews" element={<ReviewerReviewsPage />} />
-            <Route path="/reviewer/request-revision" element={<ReviewerRequestRevisionPage />} />
-            <Route path="/reviewer/reviews/:contractId/final-review" element={<ReviewerFinalReviewPage />}/>
+            <Route path="/reviewer-dashboard" element={<ProtectedWalletPage key="ReviewerDashboardPage" role="reviewer"><ReviewerDashboardPage /></ProtectedWalletPage>} />
+            <Route path="/reviewer/terms" element={<ProtectedWalletPage key="ReviewerTermsMaintenance" role="reviewer"><ReviewerTermsMaintenance /></ProtectedWalletPage>} />
+            <Route path="/reviewer/market" element={<ProtectedWalletPage key="ReviewerMarketPage" role="reviewer"><ReviewerMarketPage /></ProtectedWalletPage>} />
+            <Route path="/reviewer/journal-contracts" element={<ProtectedWalletPage key="ReviewerJournalContractsPage" role="reviewer"><ReviewerJournalContractsPage /></ProtectedWalletPage>} />
+            <Route path="/reviewer/author-market" element={<ProtectedWalletPage key="ReviewerAuthorMarketPage" role="reviewer"><ReviewerAuthorMarketPage /></ProtectedWalletPage>} />
+            <Route path="/reviewer/reviews" element={<ProtectedWalletPage key="ReviewerReviewsPage" role="reviewer"><ReviewerReviewsPage /></ProtectedWalletPage>} />
+            <Route path="/reviewer/request-revision" element={<ProtectedWalletPage key="ReviewerRequestRevisionPage" role="reviewer"><ReviewerRequestRevisionPage /></ProtectedWalletPage>} />
+            <Route path="/reviewer/reviews/:contractId/final-review" element={<ProtectedWalletPage key="ReviewerFinalReviewPage" role="reviewer"><ReviewerFinalReviewPage /></ProtectedWalletPage>}/>
 
             {/* Library */}
             <Route path="/library/landing" element={<LibraryLandingPage />} />

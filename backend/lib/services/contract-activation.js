@@ -1,3 +1,9 @@
+import {
+    normalizeAuthorProposalSnapshot,
+    selectSnapshotJournal,
+    verifySnapshotRelationship
+} from './author-proposal-snapshot.js';
+
 import crypto from 'node:crypto';
 
 import {
@@ -99,7 +105,7 @@ export function createContractActivationService({
 
         return repository.withTransaction(async conn => {
             const [identityRows] = await conn.query(`
-                SELECT author_id
+                SELECT author_id, reviewer_id
                 FROM author_reviewer_blacklist
                 WHERE id = ?
             `, [proposalId]);
@@ -127,8 +133,29 @@ export function createContractActivationService({
                 'author_not_found'
             );
 
+            const reviewerId = normalizeId(
+                identityRows[0].reviewer_id
+            );
+
+            const [reviewers] = await conn.query(`
+                SELECT id
+                FROM reviewers
+                WHERE id = ?
+                  AND is_active = 1
+                FOR UPDATE
+            `, [reviewerId]);
+
+            require(
+                reviewers.length === 1,
+                'reviewer_not_available'
+            );
+
             const [proposals] = await conn.query(`
-                SELECT *
+                SELECT *,
+                       (
+                           proposal_expires_at IS NOT NULL
+                           AND proposal_expires_at > NOW()
+                       ) AS proposal_unexpired
                 FROM author_reviewer_blacklist
                 WHERE id = ?
                 FOR UPDATE
@@ -138,7 +165,8 @@ export function createContractActivationService({
 
             require(
                 proposal &&
-                String(proposal.author_id) === authorId,
+                String(proposal.author_id) === authorId &&
+                String(proposal.reviewer_id) === reviewerId,
                 'proposal_identity_mismatch'
             );
 
@@ -167,8 +195,9 @@ export function createContractActivationService({
                 'invalid_acceptance_token'
             );
 
-            const reviewerId = normalizeId(
-                proposal.reviewer_id
+            require(
+                Number(proposal.proposal_unexpired) === 1,
+                'proposal_expired'
             );
 
             const submissionId = normalizeId(
@@ -182,7 +211,8 @@ export function createContractActivationService({
             );
 
             const [submissions] = await conn.query(`
-                SELECT id
+                SELECT id, class_code,
+                       division_code, section_code
                 FROM submissions
                 WHERE id = ?
                   AND author_id = ?
@@ -237,46 +267,61 @@ export function createContractActivationService({
                 'review_contract_already_exists'
             );
 
-            const [relationships] = await conn.query(`
-                SELECT id, agreed_percent
-                FROM reviewer_journal_contracts
-                WHERE reviewer_id = ?
-                  AND journal_id = ?
-                  AND contract_status = 'active'
+            const [snapshotRows] = await conn.query(`
+                SELECT proposal_snapshot_json
+                FROM author_reviewer_blacklist
+                WHERE id = ?
                 FOR UPDATE
-            `, [reviewerId, journalId]);
+            `, [proposalId]);
+
+            require(
+                snapshotRows.length === 1,
+                'proposal_snapshot_not_found'
+            );
+
+            const snapshot = normalizeAuthorProposalSnapshot(
+                snapshotRows[0].proposal_snapshot_json
+            );
+
+            const selected = selectSnapshotJournal(
+                snapshot, journalId
+            );
+
+            const [relationships] = await conn.query(`
+                SELECT c.id, c.journal_id,
+                       c.agreed_percent,
+                       c.categories_json,
+                       c.contract_status
+                FROM reviewer_journal_contracts c
+                JOIN journals j ON j.id = c.journal_id
+                WHERE c.reviewer_id = ?
+                  AND c.journal_id = ?
+                  AND c.id = ?
+                  AND c.contract_status = 'active'
+                  AND j.status = 'active'
+                FOR UPDATE
+            `, [
+                reviewerId,
+                journalId,
+                selected.relationship_id
+            ]);
 
             require(
                 relationships.length === 1,
-                'journal_relationship_not_unique'
+                'snapshot_relationship_not_active'
             );
 
             const relationship = relationships[0];
 
-            const [termsRows] = await conn.query(`
-                SELECT turnaround_days, max_revisions
-                FROM reviewer_terms
-                WHERE reviewer_id = ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT 1
-                FOR UPDATE
-            `, [reviewerId]);
-
-            const terms = termsRows[0];
-
-            require(
-                terms &&
-                Number.isSafeInteger(
-                    Number(terms.turnaround_days)
-                ) &&
-                Number(terms.turnaround_days) > 0 &&
-                terms.max_revisions !== null &&
-                Number.isSafeInteger(
-                    Number(terms.max_revisions)
-                ) &&
-                Number(terms.max_revisions) >= 0,
-                'invalid_reviewer_terms'
+            verifySnapshotRelationship(
+                snapshot,
+                journalId,
+                relationship,
+                submissions[0]
             );
+
+            // Never substitute subsequently edited terms.
+            const terms = snapshot;
 
             const financial = await loadFinancialTerms(
                 conn,

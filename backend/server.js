@@ -89,6 +89,7 @@ const corsOptions = {
     const allowed = [
       "https://www.alexandriareview.org",
       "https://alexandriareview.org",
+      "https://ar-api.alexandriareview.org",
       "http://localhost:5173",
       "http://localhost:3000",
     ];

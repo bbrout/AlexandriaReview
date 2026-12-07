@@ -1,3 +1,4 @@
+import { logoutWalletIdentity as terminateWalletSession } from "../../lib/wallet-auth.js";
 
 import {
     ensureWalletIdentity,
@@ -48,6 +49,19 @@ export default function ReviewerLandingPage() {
 
   // ✅ define disconnect at top-level (so JSX can see it)
   const disconnectWallet = async () => {
+
+    // Invalidate the server session before revoking
+    // wallet permissions or clearing local credentials.
+    try {
+      await terminateWalletSession("reviewer");
+    } catch (error) {
+      console.error("Server logout failed");
+      window.alert(
+        "Server logout could not be confirmed. " +
+        "Local wallet access will still be disconnected."
+      );
+    }
+
     try {
       const provider = getMetamaskProvider();
       sessionStorage.removeItem("wallet");

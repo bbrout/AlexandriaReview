@@ -299,6 +299,11 @@ export default function AuthorFundingPage() {
 
       const tx = await contract.deposit({ value: amountWei });
 
+      const pendingDepositKey =
+        `alexandria_pending_deposit_${from.toLowerCase()}`;
+
+      localStorage.setItem(pendingDepositKey, tx.hash);
+
       setBusyMsg("Deposit submitted. Waiting for Sepolia confirmation…");
       updateTxWindow("Deposit submitted. Waiting for Sepolia confirmation…");
 
@@ -306,7 +311,6 @@ export default function AuthorFundingPage() {
       if (receipt.status !== 1) throw new Error("Deposit failed on-chain.");
 
       // Preserve confirmed blockchain evidence until accounting succeeds.
-      const pendingDepositKey = `alexandria_pending_deposit_${from.toLowerCase()}`;
       localStorage.setItem(pendingDepositKey, receipt.hash);
 
       const actualGasEth = formatEther(receipt.gasUsed * receipt.gasPrice);
@@ -450,6 +454,11 @@ export default function AuthorFundingPage() {
 
       const tx = await contract.withdraw(amountWei);
 
+      const pendingWithdrawalKey =
+        `alexandria_pending_withdrawal_${from.toLowerCase()}`;
+
+      localStorage.setItem(pendingWithdrawalKey, tx.hash);
+
       setBusyMsg("Withdrawal submitted. Waiting for Sepolia confirmation…");
       updateTxWindow("Withdrawal submitted. Waiting for Sepolia confirmation…");
 
@@ -457,8 +466,6 @@ export default function AuthorFundingPage() {
       if (receipt.status !== 1) throw new Error("Withdrawal failed on-chain.");
 
       // Preserve confirmed transaction evidence until ledger recording succeeds.
-      const pendingWithdrawalKey =
-        `alexandria_pending_withdrawal_${from.toLowerCase()}`;
       localStorage.setItem(pendingWithdrawalKey, receipt.hash);
 
       const actualGasEth = formatEther(receipt.gasUsed * receipt.gasPrice);

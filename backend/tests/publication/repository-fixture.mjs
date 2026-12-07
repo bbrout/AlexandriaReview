@@ -23,8 +23,15 @@ export function fixture({ security = false } = {}) {
     let prepared = null;
 
     if (security) {
-        const stage = process.env.AR_SECURITY_TEST_STAGE ||
-            "/tmp/ar-pdf-security.eRN7T9";
+        const stage = (() => {
+        const directory = process.env.AR_SECURITY_TEST_STAGE;
+        if (!directory) {
+            throw new Error(
+                "AR_SECURITY_TEST_STAGE missing: run tests/run-backend-regressions.sh"
+            );
+        }
+        return directory;
+    })();
 
         prepared = JSON.parse(
             fs.readFileSync(

@@ -10,7 +10,7 @@ const MarketPopOutModal = ({ journalId, onClose }) => {
     async function fetchMarket() {
       setLoading(true);
       try {
-        const res = await apiJson(`/api/journals/${journalId}/market-status`, {
+        const res = await apiJson(`/api/journals/${journalId}/market/view`, {
           method: "GET",
         });
 
@@ -41,8 +41,8 @@ const MarketPopOutModal = ({ journalId, onClose }) => {
           <div className="space-y-4">
             <div>
               <strong>Lowest Ask: </strong>
-              {marketStatus.lowestAsk ? (
-                <span>{marketStatus.lowestAsk.percent_to_journal}%</span>
+              {marketStatus.lowestAskPct != null ? (
+                <span>{marketStatus.lowestAskPct}%</span>
               ) : (
                 <span>No active asks in the market.</span>
               )}
@@ -50,8 +50,8 @@ const MarketPopOutModal = ({ journalId, onClose }) => {
 
             <div>
               <strong>Highest Bid: </strong>
-              {marketStatus.highestBid ? (
-                <span>{marketStatus.highestBid.percent_to_journal}%</span>
+              {marketStatus.highestBidPct != null ? (
+                <span>{marketStatus.highestBidPct}%</span>
               ) : (
                 <span>No active bids in the market.</span>
               )}

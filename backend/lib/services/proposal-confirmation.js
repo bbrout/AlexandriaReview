@@ -31,7 +31,7 @@ function escapeHtml(value) {
 function securityHeaders(res) {
     res.set({
         "Cache-Control": "no-store",
-        "Referrer-Policy": "no-referrer",
+        "Referrer-Policy": "same-origin",
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Content-Security-Policy":

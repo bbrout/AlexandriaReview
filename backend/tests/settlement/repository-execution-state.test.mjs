@@ -4,8 +4,15 @@ import {
     normalizeClearance
 } from '../../lib/publication/security-clearance.js';
 
-const stage = process.env.AR_SECURITY_TEST_STAGE ||
-    '/tmp/ar-pdf-security.eRN7T9';
+const stage = (() => {
+        const directory = process.env.AR_SECURITY_TEST_STAGE;
+        if (!directory) {
+            throw new Error(
+                "AR_SECURITY_TEST_STAGE missing: run tests/run-backend-regressions.sh"
+            );
+        }
+        return directory;
+    })();
 
 import assert from "node:assert/strict";
 

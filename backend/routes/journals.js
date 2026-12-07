@@ -1,6 +1,13 @@
+import {
+    decideJournalProposal
+} from "../lib/services/journal-proposal-decision.js";
+
 // backend/routes/journals.js
 import express from 'express';
-import { runJournalMarketSummary } from "../lib/marketCore.js";
+import {
+    runJournalMarketSummary,
+    loadJournalMarketView
+} from "../lib/marketCore.js";
 import { subjectsCompatible } from "../lib/subjectCompatibility.js";
 import crypto from "crypto";
 
@@ -79,6 +86,49 @@ async function triggerMarketClearForJournal(journalId) {
     next();
   }
 
+
+  async function requireOwnedMarketJournal(req, res, next) {
+    try {
+      const journalId = String(
+        req.params.journalId || ""
+      );
+
+      if (!/^[1-9][0-9]*$/.test(journalId)) {
+        return res.status(400).json({
+          ok: false,
+          error: "invalid_journal_id"
+        });
+      }
+
+      const rows = await q(
+        `SELECT id
+         FROM journals
+         WHERE id = ?
+           AND library_id = ?
+           AND status IN ('draft', 'active')`,
+        [journalId, req.session.libraryId]
+      );
+
+      if (rows.length !== 1) {
+        return res.status(404).json({
+          ok: false,
+          error: "journal_not_found_or_not_owned"
+        });
+      }
+
+      next();
+
+    } catch (err) {
+      console.error(
+        "Journal market authorization:", err
+      );
+
+      return res.status(500).json({
+        ok: false,
+        error: "server_error"
+      });
+    }
+  }
 
   // --- OJS helpers ---
   const trimBase = (u) => String(u || "").trim().replace(/\/+$/, "");
@@ -1021,7 +1071,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
   // ======================================================
 
   // GET: current market ask for this journal
-  router.get("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+  router.get("/:journalId/market/ask", requireLibrarySession, requireOwnedMarketJournal, async (req, res) => {
     try {
       const journalId = Number(req.params.journalId || 0);
       if (!journalId) {
@@ -1069,7 +1119,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
   });
 
   // POST: publish latest journal_terms as a market ask
-  router.post("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+  router.post("/:journalId/market/ask", requireLibrarySession, requireOwnedMarketJournal, async (req, res) => {
     try {
       const journalId = Number(req.params.journalId || 0);
       if (!journalId) {
@@ -1147,7 +1197,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
   });
 
   // PUT: update current ask percent_to_journal
-  router.put("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+  router.put("/:journalId/market/ask", requireLibrarySession, requireOwnedMarketJournal, async (req, res) => {
     try {
       const journalId = Number(req.params.journalId || 0);
       if (!journalId) {
@@ -1187,7 +1237,7 @@ router.delete('/:id', requireLibrary, (req, res) => {
   });
 
   // DELETE: withdraw journal from market (remove ask)
-  router.delete("/:journalId/market/ask", requireLibrarySession, async (req, res) => {
+  router.delete("/:journalId/market/ask", requireLibrarySession, requireOwnedMarketJournal, async (req, res) => {
     try {
       const journalId = Number(req.params.journalId || 0);
       if (!journalId) {
@@ -1227,156 +1277,31 @@ router.delete('/:id', requireLibrary, (req, res) => {
   // - lowestAskPct (in this subject scope, including self)
   // - highestBidPct (reviewer bids compatible with this journal, excluding blacklist)
   // - actorInTheMoney (is actorAskPct == lowestAskPct)
-  router.get("/:journalId/market/view", requireLibrarySession, async (req, res) => {
-    try {
-      const journalId = Number(req.params.journalId || 0);
-      if (!Number.isFinite(journalId) || journalId <= 0) {
-        return res.status(400).json({ ok: false, error: "invalid_journal_id" });
-      }
-
-      // 1) Load this journal's active ask (if any) from journal_market_asks
-      const actorAsks = await q(
-        `SELECT
-           journal_id,
-           percent_to_journal,
-           max_gas_price_gwei,
-           class_code,
-           division_code,
-           section_code1,
-           section_code2,
-           section_code3,
-           section_code4,
-           section_code5
-         FROM journal_market_asks
-         WHERE journal_id = ?
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [journalId]
-      );
-
-      const actorAsk = actorAsks[0] || null;
-      const actorInMarket = !!actorAsk;
-
-      if (!actorAsk) {
-        // Journal is not in the market at all; still compute overall best prices
-        // but actorAskPct and actorInTheMoney will reflect that.
-      }
-
-      // We need some subject context to compute compatibility. If the journal
-      // has no ask, we can't derive a subject, so we just compute global
-      // best numbers with no subject filter.
-      let subjectContext = null;
-      if (actorAsk) {
-        subjectContext = {
-          class_code: actorAsk.class_code,
-          division_code: actorAsk.division_code,
-          section_code1: actorAsk.section_code1,
-          section_code2: actorAsk.section_code2,
-          section_code3: actorAsk.section_code3,
-          section_code4: actorAsk.section_code4,
-          section_code5: actorAsk.section_code5,
-        };
-      }
-
-      // 2) Load all journal asks and filter by subject compatibility
-      const allAsks = await q(
-        `SELECT
-           journal_id,
-           percent_to_journal,
-           max_gas_price_gwei,
-           class_code,
-           division_code,
-           section_code1,
-           section_code2,
-           section_code3,
-           section_code4,
-           section_code5
-         FROM journal_market_asks`
-      );
-
-      let filteredAsks = allAsks;
-      if (subjectContext) {
-        filteredAsks = allAsks.filter((row) =>
-          subjectsCompatible(subjectContext, row)
+  router.get(
+    "/:journalId/market/view",
+    requireLibrarySession,
+    requireOwnedMarketJournal,
+    async (req, res) => {
+      try {
+        const view = await loadJournalMarketView(
+          dbPromise,
+          req.params.journalId
         );
-      }
 
-      let lowestAskPct = null;
-      for (const row of filteredAsks) {
-        const pct = row.percent_to_journal != null
-          ? Number(row.percent_to_journal)
-          : null;
-        if (pct == null || !Number.isFinite(pct)) continue;
-        if (lowestAskPct === null || pct < lowestAskPct) {
-          lowestAskPct = pct;
-        }
-      }
+        return res.json(view);
 
-      // 3) Load reviewer bids, excluding blacklist pairs for *this* journal,
-      // then filter by subject compatibility, then find highest bid.
-      const allBids = await q(
-        `SELECT
-           b.reviewer_id,
-           b.percent_to_journal,
-           b.max_gas_price_gwei,
-           b.class_code,
-           b.division_code,
-           b.section_code1,
-           b.section_code2,
-           b.section_code3,
-           b.section_code4,
-           b.section_code5
-         FROM reviewer_market_bids b
-         WHERE NOT EXISTS (
-           SELECT 1
-           FROM reviewer_journal_blacklist x
-           WHERE x.reviewer_id = b.reviewer_id
-             AND x.journal_id = ?
-             AND x.released_at IS NULL
-         )`,
-        [journalId]
-      );
-
-      let filteredBids = allBids;
-      if (subjectContext) {
-        filteredBids = allBids.filter((row) =>
-          subjectsCompatible(subjectContext, row)
+      } catch (err) {
+        console.error(
+          "GET journal market view:", err
         );
+
+        return res.status(500).json({
+          ok: false,
+          error: "server_error"
+        });
       }
-
-      let highestBidPct = null;
-      for (const row of filteredBids) {
-        const pct = row.percent_to_journal != null
-          ? Number(row.percent_to_journal)
-          : null;
-        if (pct == null || !Number.isFinite(pct)) continue;
-        if (highestBidPct === null || pct > highestBidPct) {
-          highestBidPct = pct;
-        }
-      }
-
-      const actorAskPct = actorAsk
-        ? Number(actorAsk.percent_to_journal)
-        : null;
-
-      const actorInTheMoney =
-        actorInMarket &&
-        lowestAskPct !== null &&
-        actorAskPct === lowestAskPct;
-
-      return res.json({
-        ok: true,
-        actorInMarket,
-        actorAskPct,
-        lowestAskPct,
-        highestBidPct,
-        actorInTheMoney,
-      });
-    } catch (e) {
-      console.error("GET /:journalId/market/view error:", e);
-      return res.status(500).json({ ok: false, error: "server_error" });
     }
-  });
+  );
 
 // This can go into your router (e.g., in `journalRoutes.js` or `reviewerRoutes.js`)
 
@@ -1495,120 +1420,77 @@ router.get("/market-status", async (req, res) => {
     requireLibrarySession,
     async (req, res) => {
       try {
-        const journalId = Number(req.params.journalId || 0);
-        const proposalId = Number(req.params.proposalId || 0);
 
-        if (!journalId || !proposalId) {
-          return res.status(400).json({ ok: false, error: "invalid_ids" });
+        const proposalId = String(req.params.proposalId || "");
+        const journalId = String(req.params.journalId || "");
+        const libraryId = req.session.libraryId;
+
+        if (
+          !/^[1-9][0-9]*$/.test(proposalId) ||
+          !/^[1-9][0-9]*$/.test(journalId)
+        ) {
+          return res.status(400).json({
+            ok: false, error: "invalid_ids"
+          });
         }
 
-        // Verify that this journal belongs to the logged-in library account.
-        const ownedJournals = await q(
-          `SELECT id
-           FROM journals
-           WHERE id = ? AND library_id = ?
-           LIMIT 1`,
-          [journalId, req.session.libraryId]
+        const owned = await q(
+          `SELECT id FROM journals
+           WHERE id = ? AND library_id = ?`,
+          [journalId, libraryId]
         );
 
-        if (!ownedJournals.length) {
+        if (owned.length !== 1) {
           return res.status(403).json({
-            ok: false,
-            error: "journal_not_owned",
+            ok: false, error: "journal_not_owned"
           });
         }
 
-        const proposal = await loadProposalForJournal(proposalId, journalId);
-        if (!proposal) {
-          return res
-            .status(404)
-            .json({ ok: false, error: "proposal_not_found" });
-        }
+        const identity = {
+          proposalId, journalId, libraryId
+        };
 
-        const currentStatus = proposal.status;
-
-        // Once blacklisted or active, nothing more can happen.
-        if (currentStatus === "blacklisted" || currentStatus === "active") {
-          return res.status(409).json({
-            ok: false,
-            error: "proposal_already_final",
-            status: currentStatus,
-            status_reason: proposal.status_reason || null,
-          });
-        }
-
-        // Journal accepts
-        if (currentStatus === "pending") {
-          // First vote: journal accepts, reviewer has not yet accepted.
-          await q(
-            `
-            UPDATE reviewer_journal_blacklist
-            SET status = 'J_accepted'
-            WHERE id = ?
-            `,
-            [proposalId]
-          );
-
-          console.log(
-            "[MAIL:journal_accept_pending] Would notify reviewer",
-            proposal.reviewer_id,
-            "for proposal",
-            proposalId
-          );
-
-          return res.json({ ok: true, status: "J_accepted" });
-        }
-
-        if (currentStatus === "R_accepted") {
-          // Second vote: reviewer already accepted, now journal accepts → trade active.
-          await q(
-            `
-            UPDATE reviewer_journal_blacklist
-            SET status = 'active'
-            WHERE id = ?
-            `,
-            [proposalId]
-          );
-
-          // Flip journal to active once a contract becomes active.
-          await q(
-            `
-            UPDATE journals
-            SET status='active', updated_at=NOW()
-            WHERE id=? AND status='draft'
-            `,
-            [journalId]
-          );
-
-          console.log(
-            "[MAIL:journal_accept_complete] Would notify reviewer",
-            proposal.reviewer_id,
-            "and journal",
-            proposal.journal_id,
-            "for proposal",
-            proposalId
-          );
-
-          return res.json({ ok: true, status: "active" });
-        }
-
-        if (currentStatus === "J_accepted") {
-          // Journal already accepted; nothing more to do.
-          return res.json({ ok: true, status: "J_accepted" });
-        }
-
-        // Any other status (should not happen if we keep the state machine tight)
-        return res.status(400).json({
-          ok: false,
-          error: "invalid_status_for_accept",
-          status: currentStatus,
-        });
-      } catch (err) {
-        console.error(
-          "POST /journals/:journalId/market/proposals/:proposalId/accept error:",
-          err
+        const result = await decideJournalProposal(
+          db.promise(),
+          {
+            ...identity,
+            role: "journal",
+            accepted: true
+          }
         );
-        return res.status(500).json({ ok: false, error: "server_error" });
+
+        const messages = {
+          active: "The contract is now active.",
+          blacklisted: "The pair is mutually blacklisted.",
+          R_accepted: "Reviewer acceptance recorded.",
+          J_accepted: "Journal acceptance recorded."
+        };
+
+        return res.json({
+          ok: true,
+          ...result,
+          message: messages[result.status]
+        });
+
+      } catch (err) {
+        const statuses = {
+          proposal_not_found: 404,
+          proposal_expired: 409,
+          journal_pair_blacklisted: 409
+        };
+
+        const status = statuses[err.message] || 500;
+
+        if (status === 500) {
+          console.error("Journal proposal decision:", err);
+        }
+
+        return res.status(status).json({
+          ok: false,
+          error: status === 500
+            ? "server_error"
+            : err.message
+        });
       }
     }
   );
@@ -1619,92 +1501,77 @@ router.get("/market-status", async (req, res) => {
     requireLibrarySession,
     async (req, res) => {
       try {
-        const journalId = Number(req.params.journalId || 0);
-        const proposalId = Number(req.params.proposalId || 0);
 
-        if (!journalId || !proposalId) {
-          return res.status(400).json({ ok: false, error: "invalid_ids" });
-        }
+        const proposalId = String(req.params.proposalId || "");
+        const journalId = String(req.params.journalId || "");
+        const libraryId = req.session.libraryId;
 
-        const proposal = await loadProposalForJournal(proposalId, journalId);
-        if (!proposal) {
-          return res
-            .status(404)
-            .json({ ok: false, error: "proposal_not_found" });
-        }
-
-        const currentStatus = proposal.status;
-        const currentReason = proposal.status_reason || null;
-
-        // If already final, we don't mutate again.
-        if (currentStatus === "blacklisted" || currentStatus === "active") {
-          return res.status(409).json({
-            ok: false,
-            error: "proposal_already_final",
-            status: currentStatus,
-            status_reason: currentReason,
-          });
-        }
-
-        let newStatus = currentStatus;
-        let newReason = currentReason;
-
-        if (currentStatus === "pending") {
-          // First vote is rejection from journal → blacklist, blame = J_rejected.
-          newStatus = "blacklisted";
-          newReason = "J_rejected";
-        } else if (currentStatus === "R_accepted") {
-          // Reviewer previously accepted, now journal rejects → blacklist.
-          // We keep the blame as "both" to reflect the conflict.
-          newStatus = "blacklisted";
-          newReason = "both";
-        } else if (currentStatus === "J_accepted") {
-          // Journal previously accepted then rejects – treat as blacklist J_rejected.
-          newStatus = "blacklisted";
-          newReason = "J_rejected";
-        } else {
-          // Any other strange state
+        if (
+          !/^[1-9][0-9]*$/.test(proposalId) ||
+          !/^[1-9][0-9]*$/.test(journalId)
+        ) {
           return res.status(400).json({
-            ok: false,
-            error: "invalid_status_for_reject",
-            status: currentStatus,
+            ok: false, error: "invalid_ids"
           });
         }
 
-        await q(
-          `
-          UPDATE reviewer_journal_blacklist
-          SET status = ?,
-              status_reason = ?
-          WHERE id = ?
-          `,
-          [newStatus, newReason, proposalId]
+        const owned = await q(
+          `SELECT id FROM journals
+           WHERE id = ? AND library_id = ?`,
+          [journalId, libraryId]
         );
 
-        // TODO: send email to reviewer:
-        //  "The journal has rejected the proposal; you are now mutually blacklisted."
-        console.log(
-          "[MAIL:journal_reject] Would notify reviewer",
-          proposal.reviewer_id,
-          "for proposal",
-          proposalId,
-          "status=",
-          newStatus,
-          "reason=",
-          newReason
+        if (owned.length !== 1) {
+          return res.status(403).json({
+            ok: false, error: "journal_not_owned"
+          });
+        }
+
+        const identity = {
+          proposalId, journalId, libraryId
+        };
+
+        const result = await decideJournalProposal(
+          db.promise(),
+          {
+            ...identity,
+            role: "journal",
+            accepted: false
+          }
         );
+
+        const messages = {
+          active: "The contract is now active.",
+          blacklisted: "The pair is mutually blacklisted.",
+          R_accepted: "Reviewer acceptance recorded.",
+          J_accepted: "Journal acceptance recorded."
+        };
 
         return res.json({
           ok: true,
-          status: newStatus,
-          status_reason: newReason,
+          ...result,
+          message: messages[result.status]
         });
+
       } catch (err) {
-        console.error(
-          "POST /journals/:journalId/market/proposals/:proposalId/reject error:",
-          err
-        );
-        return res.status(500).json({ ok: false, error: "server_error" });
+        const statuses = {
+          proposal_not_found: 404,
+          proposal_expired: 409,
+          journal_pair_blacklisted: 409
+        };
+
+        const status = statuses[err.message] || 500;
+
+        if (status === 500) {
+          console.error("Journal proposal decision:", err);
+        }
+
+        return res.status(status).json({
+          ok: false,
+          error: status === 500
+            ? "server_error"
+            : err.message
+        });
       }
     }
   );

@@ -1,4 +1,17 @@
 import {
+    normalizeAuthorProposalSnapshot,
+    verifySnapshotRelationship
+} from "../lib/services/author-proposal-snapshot.js";
+
+import {
+    loadEligibleJournalRelationships
+} from "../lib/services/author-journal-eligibility.js";
+
+import {
+    decideJournalProposal
+} from "../lib/services/journal-proposal-decision.js";
+
+import {
     proposalConfirmation,
     requireProposalConfirmation
 } from "../lib/services/proposal-confirmation.js";
@@ -278,8 +291,7 @@ async function ensureContractFromBlacklist(blacklistId) {
   </head>
   <body>
     <p>${safeMessage}</p>
-    <button onclick="window.close()">Close</button>
-    <p>If this window does not close automatically, you may close it manually.</p>
+    <p>You may now close this tab.</p>
   </body>
 </html>`);
   }
@@ -557,118 +569,48 @@ if (c.reviewer_email) {
 
   async function handleReviewerDecision(req, res, accepted) {
     const token = String(req.body.token || "").trim();
+
     if (!token) {
       return sendHtml(res, "Missing or invalid token.");
     }
 
-    const rows = await q(
-      `
-      SELECT id, status
-      FROM reviewer_journal_blacklist
-      WHERE released_at IS NULL
-        AND  ${accepted ? "reviewer_accept_token" : "reviewer_reject_token"} = ?
-      LIMIT 1
-    `,
-      [token]
-    );
-    if (!rows.length) {
-      return sendHtml(
-        res,
-        "This proposal token is no longer valid, or the proposal has already been resolved."
-      );
-    }
+    let result;
 
-    const row = rows[0];
+    try {
+      result = await decideJournalProposal(db.promise(), {
+        role: "reviewer",
+        accepted,
+        token
+      });
+    } catch (err) {
+      const messages = {
+        proposal_not_found: "This proposal token is no longer valid.",
+        proposal_expired: "This proposal has expired.",
+        journal_pair_blacklisted: "This pair is mutually blacklisted."
+      };
 
-    // Already final
-    if (row.status === "active") {
-      return sendHtml(
-        res,
-        "This proposal has already been accepted and is active."
-      );
-    }
-    if (row.status === "blacklisted") {
-      return sendHtml(
-        res,
-        "This proposal has already been rejected and both parties are blacklisted."
-      );
-    }
-
-    if (!accepted) {
-      // Reviewer REJECT
-      await q(
-        `
-        UPDATE reviewer_journal_blacklist
-        SET status = 'blacklisted',
-            status_reason = 'R_rejected',
-            last_status_at = NOW()
-        WHERE id = ?
-      `,
-        [row.id]
-      );
-      await clearReviewerTokens(row.id);
-      await sendStatusEmailForPair(row.id, "blacklisted");
-      return sendHtml(
-        res,
-        "You have rejected this proposal. Both you and the journal are now blacklisted from each other."
-      );
-    }
-
-    // Reviewer ACCEPT
-    if (row.status === "pending") {
-      await q(
-        `
-        UPDATE reviewer_journal_blacklist
-        SET status = 'R_accepted',
-            last_status_at = NOW()
-        WHERE id = ?
-      `,
-        [row.id]
-      );
-      await clearReviewerTokens(row.id);
-      await sendStatusEmailForPair(row.id, "R_accepted");
-      return sendHtml(
-        res,
-        "Thank you. Your acceptance has been recorded. The journal must also accept for the contract to become active."
-      );
-    }
-
-    if (row.status === "J_accepted") {
-      await q(
-        `
-        UPDATE reviewer_journal_blacklist
-        SET status = 'active',
-            last_status_at = NOW()
-        WHERE id = ?
-      `,
-        [row.id]
-      );
-
-      const ids = await getBlacklistIds(row.id);
-      if (ids?.journal_id) {
-        const r = await q(
-          `UPDATE journals
-           SET status='active', updated_at=NOW()
-           WHERE id = ?`,
-          [ids.journal_id]
-        );
-        console.log("[JOURNAL STATUS FLIP] affectedRows=", r.affectedRows, "journalId=", ids.journal_id);
+      if (messages[err.message]) {
+        return sendHtml(res, messages[err.message]);
       }
 
-      // Contract + token cleanup
-      await ensureContractFromBlacklist(row.id);
-      await clearReviewerTokens(row.id);
-      await clearJournalTokens(row.id);
-      await sendStatusEmailForPair(row.id, "active");
+      throw err;
+    }
 
-      return sendHtml(
-        res,
-        "Thank you. Both sides have accepted – the contract is now active."
+    if (result.changed) {
+      await sendStatusEmailForPair(
+        result.proposalId,
+        result.status
       );
     }
 
-    // Fallback
-    return sendHtml(res, "Your response has been recorded.");
+    const messages = {
+      active: "Both parties have accepted. The contract is now active.",
+      blacklisted: "The proposal was rejected. The pair is mutually blacklisted.",
+      R_accepted: "Reviewer acceptance recorded. Awaiting the journal.",
+      J_accepted: "Journal acceptance recorded. Awaiting the reviewer."
+    };
+
+    return sendHtml(res, messages[result.status]);
   }
 
   router.get("/reviewer/accept", proposalConfirmation("/reviewer/accept"));
@@ -701,118 +643,48 @@ if (c.reviewer_email) {
 
   async function handleJournalDecision(req, res, accepted) {
     const token = String(req.body.token || "").trim();
+
     if (!token) {
       return sendHtml(res, "Missing or invalid token.");
     }
 
-    const rows = await q(
-      `
-      SELECT id, status
-      FROM reviewer_journal_blacklist
-      WHERE released_at IS NULL
-        AND  ${accepted ? "journal_accept_token" : "journal_reject_token"} = ?
-      LIMIT 1
-    `,
-      [token]
-    );
-    if (!rows.length) {
-      return sendHtml(
-        res,
-        "This proposal token is no longer valid, or the proposal has already been resolved."
-      );
-    }
+    let result;
 
-    const row = rows[0];
+    try {
+      result = await decideJournalProposal(db.promise(), {
+        role: "journal",
+        accepted,
+        token
+      });
+    } catch (err) {
+      const messages = {
+        proposal_not_found: "This proposal token is no longer valid.",
+        proposal_expired: "This proposal has expired.",
+        journal_pair_blacklisted: "This pair is mutually blacklisted."
+      };
 
-    // Already final
-    if (row.status === "active") {
-      return sendHtml(
-        res,
-        "This proposal has already been accepted and is active."
-      );
-    }
-    if (row.status === "blacklisted") {
-      return sendHtml(
-        res,
-        "This proposal has already been rejected and both parties are blacklisted."
-      );
-    }
-
-    if (!accepted) {
-      // Journal REJECT
-      await q(
-        `
-        UPDATE reviewer_journal_blacklist
-        SET status = 'blacklisted',
-            status_reason = 'J_rejected',
-            last_status_at = NOW()
-        WHERE id = ?
-      `,
-        [row.id]
-      );
-      await clearJournalTokens(row.id);
-      await sendStatusEmailForPair(row.id, "blacklisted");
-      return sendHtml(
-        res,
-        "You have rejected this proposal. Both you and the reviewer are now blacklisted from each other."
-      );
-    }
-
-    // Journal ACCEPT
-    if (row.status === "pending") {
-      await q(
-        `
-        UPDATE reviewer_journal_blacklist
-        SET status = 'J_accepted',
-            last_status_at = NOW()
-        WHERE id = ?
-      `,
-        [row.id]
-      );
-      await clearJournalTokens(row.id);
-      await sendStatusEmailForPair(row.id, "J_accepted");
-      return sendHtml(
-        res,
-        "Thank you. Your acceptance has been recorded. The reviewer must also accept for the contract to become active."
-      );
-    }
-
-    if (row.status === "R_accepted") {
-      await q(
-        `
-        UPDATE reviewer_journal_blacklist
-        SET status = 'active',
-            last_status_at = NOW()
-        WHERE id = ?
-      `,
-        [row.id]
-      );
-
-      const ids = await getBlacklistIds(row.id);
-      if (ids?.journal_id) {
-        const r = await q(
-          `UPDATE journals
-           SET status='active', updated_at=NOW()
-           WHERE id = ?`,
-          [ids.journal_id]
-        );
-        console.log("[JOURNAL STATUS FLIP] affectedRows=", r.affectedRows, "journalId=", ids.journal_id);
+      if (messages[err.message]) {
+        return sendHtml(res, messages[err.message]);
       }
 
-      // Contract + token cleanup
-      await ensureContractFromBlacklist(row.id);
-      await clearReviewerTokens(row.id);
-      await clearJournalTokens(row.id);
-      await sendStatusEmailForPair(row.id, "active");
+      throw err;
+    }
 
-      return sendHtml(
-        res,
-        "Thank you. Both sides have accepted – the contract is now active."
+    if (result.changed) {
+      await sendStatusEmailForPair(
+        result.proposalId,
+        result.status
       );
     }
 
-    // Fallback
-    return sendHtml(res, "Your response has been recorded.");
+    const messages = {
+      active: "Both parties have accepted. The contract is now active.",
+      blacklisted: "The proposal was rejected. The pair is mutually blacklisted.",
+      R_accepted: "Reviewer acceptance recorded. Awaiting the journal.",
+      J_accepted: "Journal acceptance recorded. Awaiting the reviewer."
+    };
+
+    return sendHtml(res, messages[result.status]);
   }
 
   router.get("/journal/accept", proposalConfirmation("/journal/accept"));
@@ -844,32 +716,50 @@ if (c.reviewer_email) {
   // ---------------------------------------------------------------------------
 
   async function loadCompatibleAuthorReviewerJournals(rowId) {
-    const rows = await q(
-      `
-      SELECT DISTINCT
-        j.id,
-        j.name
-      FROM author_reviewer_blacklist arbl
-      JOIN author_journal_selections ajs
-        ON ajs.author_id = arbl.author_id
-       AND ajs.submission_id = arbl.submission_id
-      JOIN reviewer_journal_contracts rjc
-        ON rjc.journal_id IN (
-          ajs.journal_id1,
-          ajs.journal_id2,
-          ajs.journal_id3
-        )
-       AND rjc.reviewer_id = arbl.reviewer_id
-       AND rjc.contract_status = 'active'
-      JOIN journals j
-        ON j.id = rjc.journal_id
-      WHERE arbl.id = ?
-      ORDER BY j.name ASC
-      `,
+    const proposals = await q(
+      `SELECT reviewer_id, author_id, submission_id,
+              proposal_snapshot_json
+       FROM author_reviewer_blacklist
+       WHERE id = ?
+         AND is_permanent = 0`,
       [rowId]
     );
 
-    return rows || [];
+    if (proposals.length !== 1) return [];
+
+    const proposal = proposals[0];
+
+    const rows = await loadEligibleJournalRelationships(
+      q,
+      proposal.reviewer_id,
+      proposal.author_id,
+      proposal.submission_id
+    );
+
+    const snapshot = normalizeAuthorProposalSnapshot(
+      proposal.proposal_snapshot_json
+    );
+
+    const eligible = [];
+
+    for (const row of rows) {
+      const selected = snapshot.journals.find(
+        entry => entry.journal_id === String(row.journal_id)
+      );
+
+      if (!selected) continue;
+
+      verifySnapshotRelationship(
+        snapshot, row.journal_id, row, row
+      );
+
+      eligible.push({
+        id: row.journal_id,
+        name: row.name
+      });
+    }
+
+    return eligible;
   }
 
   // ---------------------------------------------------------------------------

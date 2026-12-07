@@ -167,10 +167,12 @@ async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
         c.contract_status = 'active'
         AND c.categories_json IS NOT NULL
         AND JSON_TYPE(c.categories_json) = 'OBJECT'
-        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.class_code')) = 'NULL'
-          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?)
-        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.division_code')) = 'NULL'
-          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?)
+        AND JSON_TYPE(
+          JSON_EXTRACT(c.categories_json, '$.section_codes')
+        ) = 'ARRAY'
+        AND j.status = 'active'
+        AND JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?
+        AND JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?
       `;
       params.push(class_code, division_code);
 
@@ -185,6 +187,12 @@ async function ensureAuthorSelfReviewerBlacklist(author, submissionId = null) {
           )
         `;
         params.push(section_code);
+      } else {
+        where += `
+          AND JSON_LENGTH(
+            JSON_EXTRACT(c.categories_json, '$.section_codes')
+          ) = 0
+        `;
       }
 
       // Return journals with count of distinct reviewers available under active contracts in that category
@@ -845,19 +853,20 @@ router.get("/market/eligible-journals",
         c.contract_status = 'active'
         AND c.categories_json IS NOT NULL
         AND JSON_TYPE(c.categories_json) = 'OBJECT'
+        AND JSON_TYPE(
+          JSON_EXTRACT(c.categories_json, '$.section_codes')
+        ) = 'ARRAY'
+        AND j.status = 'active'
         AND arb.id IS NULL
-        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.class_code')) = 'NULL'
-          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?)
+        AND JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.class_code')) = ?
 
-        AND (JSON_TYPE(JSON_EXTRACT(c.categories_json, '$.division_code')) = 'NULL'
-          OR JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?)
+        AND JSON_UNQUOTE(JSON_EXTRACT(c.categories_json, '$.division_code')) = ?
 
         AND (
-          ? IS NULL
-          OR JSON_CONTAINS(
+          (? IS NOT NULL AND JSON_CONTAINS(
             COALESCE(JSON_EXTRACT(c.categories_json, '$.section_codes'), JSON_ARRAY()),
             JSON_QUOTE(?)
-          )
+          ))
           OR JSON_LENGTH(
             COALESCE(JSON_EXTRACT(c.categories_json, '$.section_codes'), JSON_ARRAY())
           ) = 0

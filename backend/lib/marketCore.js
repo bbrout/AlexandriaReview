@@ -1,8 +1,15 @@
+import {
+    buildJournalMarketView
+} from "./services/journal-market-view.js";
+
+import crypto from "node:crypto";
 // backend/lib/marketCore.js
 // Core market logic for reviewer–journal matching
 
 import { createProposalAndSendEmails } from "./proposalEngine.js";
-import { subjectsCompatible } from "./subjectCompatibility.js";
+import {
+    evaluateJournalMarketPair
+} from "./services/journal-market-eligibility.js";
 
 /**
  * Run matching for the segment associated with this journal,
@@ -42,238 +49,354 @@ function getPromiseDb(db) {
 // Internal helper: clear all possible trades in a given segment.
 // segmentClass + segmentDiv are the (class_code, division_code) pair.
 async function clearSegment(db, segmentClass, segmentDiv, deps = {}) {
-  const conn = getPromiseDb(db);
+  const pool = getPromiseDb(db);
   const { sendMail, BASE_URL } = deps;
 
   while (true) {
-    // Find the best (ask, bid) pair in this segment:
-    //  - same class/division
-    //  - bid >= ask
-    //  - NO existing row in reviewer_journal_blacklist for that pair
-    const [candidateRows] = await conn.query(`
+    // Preserve existing price-time priority.
+    const [candidates] = await pool.query(`
       SELECT
         j.id AS ask_id,
-        j.journal_id,
-        j.percent_to_journal AS ask_pct,
-        j.class_code AS j_class_code,
-        j.division_code AS j_division_code,
-        j.section_code1 AS j_section_code1,
-        j.section_code2 AS j_section_code2,
-        j.section_code3 AS j_section_code3,
-        j.section_code4 AS j_section_code4,
-        j.section_code5 AS j_section_code5,
         r.id AS bid_id,
-        r.reviewer_id,
-        r.percent_to_journal AS bid_pct,
-        r.class_code AS r_class_code,
-        r.division_code AS r_division_code,
-        r.section_code1 AS r_section_code1,
-        r.section_code2 AS r_section_code2,
-        r.section_code3 AS r_section_code3,
-        r.section_code4 AS r_section_code4,
-        r.section_code5 AS r_section_code5
+        j.journal_id,
+        r.reviewer_id
       FROM journal_market_asks j
       JOIN reviewer_market_bids r
         ON r.percent_to_journal >= j.percent_to_journal
-      LEFT JOIN reviewer_journal_blacklist b
-        ON b.reviewer_id = r.reviewer_id
-       AND b.journal_id = j.journal_id
-       AND b.released_at IS NULL
-      WHERE b.id IS NULL
+      JOIN journals jo ON jo.id = j.journal_id
+      WHERE jo.status IN ('draft', 'active')
       ORDER BY
         j.percent_to_journal ASC,
         j.created_at ASC,
         r.percent_to_journal DESC,
-        r.created_at ASC
+        r.created_at ASC,
+        j.id ASC,
+        r.id ASC
     `);
 
-    const matchRows = candidateRows.filter((row) => {
-      const journalSubject = {
-        class_code: row.j_class_code,
-        division_code: row.j_division_code,
-      };
-      const reviewerSubject = {
-        class_code: row.r_class_code,
-        division_code: row.r_division_code,
-      };
+    let matched = null;
 
-      for (let i = 1; i <= 5; i++) {
-        journalSubject[`section_code${i}`] = row[`j_section_code${i}`];
-        reviewerSubject[`section_code${i}`] = row[`r_section_code${i}`];
+    for (const candidate of candidates) {
+      const conn = await pool.getConnection();
+      let transactionOpen = false;
+      let commitStarted = false;
+      let destroyed = false;
+
+      try {
+        await conn.beginTransaction();
+        transactionOpen = true;
+
+        // Serialize relationship changes for this reviewer.
+        const [reviewers] = await conn.query(
+          `SELECT id
+           FROM reviewers
+           WHERE id = ? AND is_active = 1
+           FOR UPDATE`,
+          [candidate.reviewer_id]
+        );
+
+        if (!reviewers.length) {
+          await conn.rollback();
+          transactionOpen = false;
+          continue;
+        }
+
+        // Re-read and lock the actual orders.
+        const [bids] = await conn.query(
+          `SELECT *
+           FROM reviewer_market_bids
+           WHERE id = ? AND reviewer_id = ?
+           FOR UPDATE`,
+          [candidate.bid_id, candidate.reviewer_id]
+        );
+
+        const [asks] = await conn.query(
+          `SELECT *
+           FROM journal_market_asks
+           WHERE id = ? AND journal_id = ?
+           FOR UPDATE`,
+          [candidate.ask_id, candidate.journal_id]
+        );
+
+        if (!bids.length || !asks.length) {
+          await conn.rollback();
+          transactionOpen = false;
+          continue;
+        }
+
+        const bid = bids[0];
+        const ask = asks[0];
+
+        const [journals] = await conn.query(
+          `SELECT id
+           FROM journals
+           WHERE id = ?
+             AND status IN ('draft', 'active')
+           FOR UPDATE`,
+          [ask.journal_id]
+        );
+
+        if (
+          !journals.length ||
+          Number(bid.percent_to_journal) <
+            Number(ask.percent_to_journal)
+        ) {
+          await conn.rollback();
+          transactionOpen = false;
+          continue;
+        }
+
+        // Load existing contracts and outstanding proposals.
+        const [relationships] = await conn.query(
+          `SELECT
+             reviewer_id,
+             journal_id,
+             status,
+             released_at,
+             classification_json
+           FROM reviewer_journal_blacklist
+           WHERE reviewer_id = ?
+             AND journal_id = ?
+             AND released_at IS NULL
+           FOR UPDATE`,
+          [bid.reviewer_id, ask.journal_id]
+        );
+
+        const eligibility = evaluateJournalMarketPair(
+          bid,
+          ask,
+          relationships
+        );
+
+        if (!eligibility.eligible) {
+          await conn.rollback();
+          transactionOpen = false;
+          continue;
+        }
+
+        // Freeze classification, price and decision tokens
+        // in the same transaction as order removal.
+        const tokens = Array.from(
+          { length: 4 },
+          () => crypto.randomBytes(32).toString("hex")
+        );
+
+        const [insert] = await conn.query(
+          `INSERT INTO reviewer_journal_blacklist (
+             reviewer_id,
+             journal_id,
+             agreed_percent,
+             classification_json,
+             status,
+             proposal_expires_at,
+             created_by,
+             status_reason,
+             reviewer_accept_token,
+             reviewer_reject_token,
+             journal_accept_token,
+             journal_reject_token,
+             created_at
+           )
+           VALUES (
+             ?, ?, ?, ?, 'pending',
+             DATE_ADD(NOW(), INTERVAL 1 DAY),
+             'system', NULL, ?, ?, ?, ?, NOW()
+           )`,
+          [
+            bid.reviewer_id,
+            ask.journal_id,
+            ask.percent_to_journal,
+            JSON.stringify(eligibility.classification),
+            ...tokens
+          ]
+        );
+
+        if (insert.affectedRows !== 1) {
+          throw new Error("market_proposal_insert_failed");
+        }
+
+        const [removedBid] = await conn.query(
+          `DELETE FROM reviewer_market_bids
+           WHERE id = ?`,
+          [bid.id]
+        );
+
+        const [removedAsk] = await conn.query(
+          `DELETE FROM journal_market_asks
+           WHERE id = ?`,
+          [ask.id]
+        );
+
+        if (
+          removedBid.affectedRows !== 1 ||
+          removedAsk.affectedRows !== 1
+        ) {
+          throw new Error("market_order_removal_failed");
+        }
+
+        commitStarted = true;
+        await conn.commit();
+        transactionOpen = false;
+
+        matched = {
+          proposalId: insert.insertId,
+          reviewerId: bid.reviewer_id,
+          journalId: ask.journal_id,
+          agreedPercent: ask.percent_to_journal,
+          classification: eligibility.classification
+        };
+
+      } catch (err) {
+        if (commitStarted) {
+          // Do not retry a transaction whose commit is uncertain.
+          conn.destroy();
+          destroyed = true;
+          throw err;
+        }
+
+        if (transactionOpen) {
+          try {
+            await conn.rollback();
+          } catch (rollbackError) {
+            conn.destroy();
+            destroyed = true;
+            throw rollbackError;
+          }
+        }
+
+        throw err;
+
+      } finally {
+        if (!destroyed) conn.release();
       }
 
-      return subjectsCompatible(journalSubject, reviewerSubject);
-    }).slice(0, 1);
-
-    if (matchRows.length === 0) {
-      // No tradable pair left in this segment (either no orders or all allowed
-      // pairs are already represented in reviewer_journal_blacklist).
-      break;
+      if (matched) break;
     }
 
-    const row         = matchRows[0];
-    const askId       = row.ask_id;
-    const bidId       = row.bid_id;
-    const journalId   = row.journal_id;
-    const reviewerId  = row.reviewer_id;
-    const settlementPct = Number(row.ask_pct); // we clear at the ask side
+    if (!matched) break;
 
-    // 3. Insert into reviewer_journal_blacklist as pending
-    const [insertResult] = await conn.query(
-      `
-      INSERT INTO reviewer_journal_blacklist (
-        reviewer_id,
-        journal_id,
-        agreed_percent,
-        status,
-        proposal_expires_at,
-        created_by,
-        status_reason,
-        created_at
-      )
-      VALUES (
-        ?,                -- reviewer_id
-        ?,                -- journal_id
-        ?,                -- agreed_percent
-        'pending',        -- status
-        DATE_ADD(NOW(), INTERVAL 1 DAY), -- proposal_expires_at
-        'system',         -- created_by
-        NULL,             -- status_reason
-        NOW()             -- created_at
-      )
-      `,
-      [ reviewerId, journalId, settlementPct ]
-    );
-
-    const proposalId = insertResult.insertId;
-
-    // 4. Generate tokens + send emails (if sendMail is provided)
-    await createProposalAndSendEmails(conn, {
-      proposalId,
-      reviewerId,
-      journalId,
-      agreedPercent: settlementPct,
-      sendMail,
-      BASE_URL,
-    });
-
-    // 5. Remove *only these* filled orders from the order books.
-    //    Other bids/asks for other counterparties stay in the market.
-    await conn.query(
-      `DELETE FROM journal_market_asks WHERE id = ?`,
-      [askId]
-    );
-    await conn.query(
-      `DELETE FROM reviewer_market_bids WHERE id = ?`,
-      [bidId]
-    );
-
-    // Loop again to see if more trades are possible in this segment.
+    // External email delivery must not hold database locks.
+    try {
+      await createProposalAndSendEmails(pool, {
+        ...matched,
+        sendMail,
+        BASE_URL
+      });
+    } catch (err) {
+      console.error(
+        "[marketCore] committed proposal notification failed",
+        {
+          proposalId: matched.proposalId,
+          error: err.message
+        }
+      );
+    }
   }
 }
 
-export async function runJournalMarketSummary(db, journalId, deps = {}) {
-  const conn = getPromiseDb(db);
+export async function loadJournalMarketView(
+    db,
+    journalId
+) {
+    const conn = getPromiseDb(db);
 
-  // Clear eligible trades across all Dewey classifications.
-  await clearSegment(conn, null, null, deps);
+    const [asks] = await conn.query(`
+        SELECT a.*
+        FROM journal_market_asks a
+        JOIN journals j ON j.id = a.journal_id
+        WHERE j.status IN ('draft', 'active')
+    `);
 
-  let segmentClass = null;
-  let segmentDiv = null;
+    const actorAsk = asks.find(
+        row => String(row.journal_id) === String(journalId)
+    ) || null;
 
-  // 1. Determine segment for this journal
-  const [askRowsForJournal] = await conn.query(
-    `
-    SELECT class_code, division_code
-    FROM journal_market_asks
-    WHERE journal_id = ?
-    LIMIT 1
-    `,
-    [journalId]
-  );
+    let journal = actorAsk;
 
-  if (askRowsForJournal.length > 0) {
-    segmentClass = askRowsForJournal[0].class_code;
-    segmentDiv   = askRowsForJournal[0].division_code;
-  } else {
-    const [termRows] = await conn.query(
-      `
-      SELECT class_code, division_code
-      FROM journal_terms
-      WHERE journal_id = ?
-      LIMIT 1
-      `,
-      [journalId]
-    );
+    if (!journal) {
+        const [terms] = await conn.query(`
+            SELECT *
+            FROM journal_terms
+            WHERE journal_id = ?
+            ORDER BY version DESC, id DESC
+            LIMIT 1
+        `, [journalId]);
 
-    if (termRows.length === 0) {
-      // Journal has no terms, nothing to do
-      return {
-        ok: true,
-        journalId,
-        segmentClass: null,
-        segmentDiv: null,
-        lowestAsk: null,
-        highestBid: null,
-        journalInMoney: false,
-      };
+        journal = terms.length
+            ? { ...terms[0], journal_id: journalId }
+            : null;
     }
 
-    segmentClass = termRows[0].class_code;
-    segmentDiv   = termRows[0].division_code;
-  }
+    if (!journal) {
+        return {
+            ok: true,
+            actorInMarket: false,
+            actorAskPct: null,
+            lowestAskPct: null,
+            highestBidPct: null,
+            actorInTheMoney: false,
+            segmentClass: null,
+            segmentDiv: null
+        };
+    }
 
+    const [bids] = await conn.query(`
+        SELECT b.*
+        FROM reviewer_market_bids b
+        JOIN reviewers r ON r.id = b.reviewer_id
+        WHERE r.is_active = 1
+    `);
 
-  // 3. Snapshot *after* clearing
-  const [lowestAskRows2] = await conn.query(
-    `
-    SELECT journal_id, percent_to_journal
-    FROM journal_market_asks
-    WHERE class_code = ? AND division_code = ?
-    ORDER BY percent_to_journal ASC, created_at ASC
-    LIMIT 1
-    `,
-    [segmentClass, segmentDiv]
-  );
-  const lowestAskRow2 = lowestAskRows2[0] || null;
-
-  const [highestBidRows2] = await conn.query(
-    `
-    SELECT r.reviewer_id, r.percent_to_journal
-    FROM reviewer_market_bids r
-    WHERE r.class_code = ? AND r.division_code = ?
-      AND NOT EXISTS (
-        SELECT 1
+    const [relationships] = await conn.query(`
+        SELECT
+            b.reviewer_id,
+            b.journal_id,
+            b.status,
+            b.released_at,
+            b.classification_json,
+            c.categories_json
         FROM reviewer_journal_blacklist b
-        WHERE b.reviewer_id = r.reviewer_id
-        AND b.journal_id = ?
-        AND b.released_at IS NULL
-      )
-    ORDER BY r.percent_to_journal DESC, r.created_at ASC
-    LIMIT 1
-    `,
-    [segmentClass, segmentDiv, journalId]
-  );
+        LEFT JOIN reviewer_journal_contracts c
+          ON c.created_from_blacklist_id = b.id
+        WHERE b.released_at IS NULL
+    `);
 
-  const highestBidRow2 = highestBidRows2[0] || null;
+    return {
+        ...buildJournalMarketView({
+            journal,
+            actorAsk,
+            bids,
+            asks,
+            relationships
+        }),
+        segmentClass: journal.class_code ?? null,
+        segmentDiv: journal.division_code ?? null
+    };
+}
 
-  const lowestAsk =
-    lowestAskRow2 != null ? Number(lowestAskRow2.percent_to_journal) : null;
-  const highestBid =
-    highestBidRow2 != null ? Number(highestBidRow2.percent_to_journal) : null;
-
-  const journalInMoney =
-    !!lowestAskRow2 && lowestAskRow2.journal_id === journalId;
-
-  return {
-    ok: true,
+export async function runJournalMarketSummary(
+    db,
     journalId,
-    segmentClass,
-    segmentDiv,
-    lowestAsk,
-    highestBid,
-    journalInMoney,
-  };
+    deps = {}
+) {
+    const conn = getPromiseDb(db);
+
+    await clearSegment(conn, null, null, deps);
+
+    const view = await loadJournalMarketView(
+        conn,
+        journalId
+    );
+
+    return {
+        ok: true,
+        journalId,
+        segmentClass: view.segmentClass,
+        segmentDiv: view.segmentDiv,
+        lowestAsk: view.lowestAskPct,
+        highestBid: view.highestBidPct,
+        journalInMoney: view.actorInTheMoney
+    };
 }
 
 // Allow non-journal actors (reviewer side) to clear a whole segment

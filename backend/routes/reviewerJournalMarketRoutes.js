@@ -33,15 +33,31 @@ export default function reviewerJournalMarketRoutes(dbPool, deps = {}) {
     "/journal/:journalId/summary",
     ensureLibrarySession,
     async (req, res) => {
-      const journalId = Number(req.params.journalId) || 0;
+      const journalId = String(req.params.journalId || "");
 
-      if (!Number.isFinite(journalId) || journalId <= 0) {
+      if (!/^[1-9][0-9]*$/.test(journalId)) {
         return res
           .status(400)
           .json({ ok: false, error: "invalid_journal_id" });
       }
 
       try {
+        const [owned] = await dbPool.promise().query(
+          `SELECT id
+           FROM journals
+           WHERE id = ?
+             AND library_id = ?
+             AND status IN ('draft', 'active')`,
+          [journalId, req.session.libraryId]
+        );
+
+        if (owned.length !== 1) {
+          return res.status(404).json({
+            ok: false,
+            error: "journal_not_found_or_not_owned"
+          });
+        }
+
         const summary = await runJournalMarketSummary(db, journalId, {
           sendMail,
           BASE_URL,

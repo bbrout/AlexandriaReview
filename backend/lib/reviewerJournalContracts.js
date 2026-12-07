@@ -1,134 +1,104 @@
-import { computeContractCategories } from "./subjectCompatibility.js";
-async function writeContractCategoriesJson(q, contractId, payload) {
-  await q(
-    `UPDATE reviewer_journal_contracts
-     SET categories_json = ?, updated_at = NOW()
-     WHERE id = ?`,
-    [JSON.stringify(payload), contractId]
-  );
-}
+import {
+    normalizeClassification,
+    classificationKey
+} from './services/journal-classification.js';
 
-async function loadLatestReviewerTerms(q, reviewerId) {
-  // NOTE: if your reviewer_terms table uses version, change ORDER BY accordingly
-  const rows = await q(
-    `SELECT class_code, division_code,
-            section_code1, section_code2, section_code3, section_code4, section_code5,
-            id, created_at
-     FROM reviewer_terms
-     WHERE reviewer_id = ?
-     ORDER BY created_at DESC, id DESC
-     LIMIT 1`,
-    [reviewerId]
-  );
-  return rows[0] || null;
-}
+export async function ensureContractFromBlacklist(
+    conn,
+    blacklistId
+) {
+    const [rows] = await conn.query(
+        `SELECT
+            reviewer_id,
+            journal_id,
+            agreed_percent,
+            classification_json
+         FROM reviewer_journal_blacklist
+         WHERE id = ?
+           AND status = 'active'
+           AND released_at IS NULL
+         FOR UPDATE`,
+        [blacklistId]
+    );
 
-async function loadLatestJournalTerms(q, journalId) {
-  const rows = await q(
-    `SELECT class_code, division_code,
-            section_code1, section_code2, section_code3, section_code4, section_code5,
-            id, version, created_at
-     FROM journal_terms
-     WHERE journal_id = ?
-     ORDER BY version DESC, id DESC
-     LIMIT 1`,
-    [journalId]
-  );
-  return rows[0] || null;
-}
-
-
-  // Ensure there is a contract row when a proposal becomes ACTIVE
-export async function ensureContractFromBlacklist(conn, blacklistId) {
-  const q = async (sql, params = []) => {
-    const [rows] = await conn.query(sql, params);
-    return rows;
-  };
-  // Look up the proposal row
-  // Load only a current, accepted reviewer-journal proposal.
-  const rows = await q(
-    `SELECT reviewer_id, journal_id, agreed_percent
-     FROM reviewer_journal_blacklist
-     WHERE id = ?
-       AND status = 'active'
-       AND released_at IS NULL
-     LIMIT 1`,
-    [blacklistId]
-  );
-
-  if (!rows.length) {
-    throw new Error("Active reviewer-journal proposal not found");
-  }
-  const bl = rows[0];
-
-  // One contract per proposal, including across renegotiations.
-  // The unique index prevents duplicate creation.
-  await q(
-    `INSERT INTO reviewer_journal_contracts
-       (reviewer_id, journal_id, agreed_percent,
-        contract_status, created_from_blacklist_id)
-     VALUES (?, ?, ?, 'active', ?)
-     ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`,
-    [bl.reviewer_id, bl.journal_id, bl.agreed_percent, blacklistId]
-  );
-
-  const existing = await q(
-    `SELECT id, contract_status
-     FROM reviewer_journal_contracts
-     WHERE created_from_blacklist_id = ?
-     LIMIT 1`,
-    [blacklistId]
-  );
-
-  if (!existing.length) {
-    throw new Error("Contract creation failed");
-  }
-
-  // Never reactivate a previously terminated contract.
-  if (existing[0].contract_status !== "active") {
-    throw new Error("Proposal contract is no longer active");
-  }
-
-  const contractId = existing[0].id;
-
-  // Now compute + persist categories_json (this is the important missing piece)
-  if (!contractId) {
-    throw new Error("Contract ID missing after creation");
-  }
-
-  try {
-    const revTerms = await loadLatestReviewerTerms(q, bl.reviewer_id);
-    const jourTerms = await loadLatestJournalTerms(q, bl.journal_id);
-    if (!revTerms || !jourTerms) {
-      throw new Error(
-        `Missing reviewer or journal terms for proposal ${blacklistId}`
-      );
+    if (rows.length !== 1) {
+        throw new Error(
+            'active_journal_proposal_not_found'
+        );
     }
 
-    const cats = computeContractCategories(revTerms, jourTerms);
+    const proposal = rows[0];
+
+    const classification = normalizeClassification(
+        proposal.classification_json
+    );
+
+    const [existing] = await conn.query(
+        `SELECT
+            id,
+            reviewer_id,
+            journal_id,
+            agreed_percent,
+            contract_status,
+            categories_json
+         FROM reviewer_journal_contracts
+         WHERE created_from_blacklist_id = ?
+         FOR UPDATE`,
+        [blacklistId]
+    );
+
+    if (existing.length) {
+        const contract = existing[0];
+
+        if (
+            existing.length !== 1 ||
+            contract.contract_status !== 'active' ||
+            String(contract.reviewer_id) !==
+                String(proposal.reviewer_id) ||
+            String(contract.journal_id) !==
+                String(proposal.journal_id) ||
+            Number(contract.agreed_percent) !==
+                Number(proposal.agreed_percent) ||
+            classificationKey(contract.categories_json) !==
+                classificationKey(classification)
+        ) {
+            throw new Error(
+                'journal_contract_identity_mismatch'
+            );
+        }
+
+        return contract.id;
+    }
 
     const payload = {
-      ...cats,
-      source: "proposalsRoutes.ensureContractFromBlacklist",
-      reviewer_terms_id: revTerms.id || null,
-      journal_terms_id: jourTerms.id || null,
-      computed_at: new Date().toISOString(),
+        ...classification,
+        source: 'matched_market_proposal'
     };
 
-    await writeContractCategoriesJson(q, contractId, payload);
+    const [result] = await conn.query(
+        `INSERT INTO reviewer_journal_contracts (
+            reviewer_id,
+            journal_id,
+            agreed_percent,
+            categories_json,
+            contract_status,
+            created_from_blacklist_id
+         )
+         VALUES (?, ?, ?, ?, 'active', ?)`,
+        [
+            proposal.reviewer_id,
+            proposal.journal_id,
+            proposal.agreed_percent,
+            JSON.stringify(payload),
+            blacklistId
+        ]
+    );
 
-    console.log("[contracts] categories_json updated", {
-      contractId,
-      blacklistId,
-      ...cats,
-    });
-  } catch (e) {
-    console.warn("[contracts] Failed to compute/write categories_json", {
-      blacklistId,
-      contractId,
-      err: e?.message || String(e),
-    });
-    throw e;
-  }
+    if (result.affectedRows !== 1) {
+        throw new Error(
+            'journal_contract_creation_failed'
+        );
+    }
+
+    return result.insertId;
 }
-
