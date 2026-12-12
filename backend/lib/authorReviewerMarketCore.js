@@ -16,6 +16,9 @@ import {
 
 // backend/lib/authorReviewerMarketCore.js
 import crypto from "crypto";
+import {
+    submissionTitleForNotification
+} from './publication/metadata.js';
 
 function getQ(db) {
   return (sql, params = []) =>
@@ -250,26 +253,65 @@ const reviewerAbstractUrl = `${apiBase}/api/proposals/author-reviewer/reviewer/a
 
 const agreedEth = String(ask.starting_ask_eth);
 
+  const classification = [
+    bid.class_code,
+    bid.division_code,
+    bid.section_code
+  ].map(normStr).filter(Boolean).join(" / ");
+
+  const journalLines = journalNames.length
+    ? journalNames.map(name => `  • ${name}`)
+    : ["  No compatible journal found"];
+
+  const proposalPolicy = [
+    "Proposal decision:",
+    "",
+    "Both parties have 48 hours from proposal creation to accept or reject this proposal.",
+    "",
+    "- Both parties must accept before the review contract can become active.",
+    "- If either party rejects, this author-reviewer-submission combination will be permanently blacklisted.",
+    "- If the proposal expires before both parties accept, the contract cannot become active.",
+    "",
+    "Please record your decision using the links below:"
+  ];
+
   if (reviewerEmail) {
+    const manuscriptTitle = submissionTitleForNotification(
+        bid.title_storage_path
+    );
+
     await sendMail(
       reviewerEmail,
       "Alexandria Review – Review proposal available",
       [
         "A compatible author bid has matched your reviewer ask.",
         "",
-        `Submission title: ${bid.submission_name || "Untitled submission"}`,
+        "Proposed contract:",
+        "",
+        `  • Submission: ${bid.submission_name || "Untitled submission"}`,
+        `  • Title: ${manuscriptTitle}`,
+        `  • Classification: ${classification || "Not recorded"}`,
+        `  • Agreed amount: ${agreedEth} ETH`,
+        `  • Turnaround period: ${terms.turnaround_days ?? "N/A"} days`,
+        `  • Maximum revisions: ${terms.max_revisions ?? "N/A"}`,
+        "",
+        "Compatible journals:",
+        "",
+        ...journalLines,
+        "",
+        "Submission abstract:",
         "",
         `Abstract file: ${bid.abstract_name || "No abstract file available."}`,
         "",
         "View abstract:",
         reviewerAbstractUrl,
         "",
-        `Agreed reviewer price: ${agreedEth} ETH`,
+        ...proposalPolicy,
         "",
-        "Accept:",
+        "ACCEPT:",
         reviewerAcceptUrl,
         "",
-        "Reject:",
+        "REJECT:",
         reviewerRejectUrl,
         "",
         "Sincerely,",
@@ -278,8 +320,6 @@ const agreedEth = String(ask.starting_ask_eth);
     );
   }
 
-  // We cannot email author yet unless author email exists somewhere.
-  // Later: use ORCID email table or add author email.
   if (authorEmail) {
     await sendMail(
       authorEmail,
@@ -287,26 +327,31 @@ const agreedEth = String(ask.starting_ask_eth);
       [
         "A compatible reviewer ask has matched your author bid.",
         "",
-        `Reviewer: ${ask.nickname || "Reviewer"}`,
-        `Agreed reviewer price: ${agreedEth} ETH`,
+        "Proposed contract:",
         "",
-
-        "Reviewer terms:",
-        `Turnaround time: ${terms.turnaround_days ?? "N/A"} days`,
-        `Maximum revisions: ${terms.max_revisions ?? "N/A"}`,
+        `  • Submission: ${bid.submission_name || "Untitled submission"}`,
+        `  • Classification: ${classification || "Not recorded"}`,
+        `  • Reviewer: ${ask.nickname || "Reviewer"}`,
+        `  • Agreed amount: ${agreedEth} ETH`,
+        `  • Turnaround period: ${terms.turnaround_days ?? "N/A"} days`,
+        `  • Maximum revisions: ${terms.max_revisions ?? "N/A"}`,
         "",
-        "Reviewer history:",
+        "Compatible journals:",
         "",
-        "Compatible journal(s):",
-        ...(journalNames.length ? journalNames : ["No compatible journal found"]),
-        `Total completed reviews: ${stats.total_reviews || 0}`,
-        `Acceptable reviews: ${stats.acceptable_reviews || 0}`,
-        `Unacceptable reviews: ${stats.unacceptable_reviews || 0}`,
-
-        "Accept:",
+        ...journalLines,
+        "",
+        "Reviewer performance:",
+        "",
+        `  • Total completed reviews: ${stats.total_reviews || 0}`,
+        `  • Acceptable reviews: ${stats.acceptable_reviews || 0}`,
+        `  • Unacceptable reviews: ${stats.unacceptable_reviews || 0}`,
+        "",
+        ...proposalPolicy,
+        "",
+        "ACCEPT:",
         authorAcceptUrl,
         "",
-        "Reject:",
+        "REJECT:",
         authorRejectUrl,
         "",
         "Sincerely,",
@@ -415,6 +460,7 @@ export async function commitAuthorMarketMatch(pool, match) {
       `SELECT arb.*, arb.id AS bid_id,
               s.paper_original_name AS submission_name,
               s.abstract_original_name AS abstract_name,
+              s.title_storage_path,
               s.class_code AS actual_class_code,
               s.division_code AS actual_division_code,
               s.section_code AS actual_section_code

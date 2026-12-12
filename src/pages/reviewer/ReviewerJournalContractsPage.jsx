@@ -2,6 +2,43 @@ import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiJson } from "@/lib/api";
 
+function contractClassification(value) {
+  const unavailable = {
+    classCode: "Not recorded",
+    divisionCode: "Not recorded",
+    sections: "Not recorded"
+  };
+
+  try {
+    const data = typeof value === "string"
+      ? JSON.parse(value)
+      : value;
+
+    if (!data ||
+        typeof data.class_code !== "string" ||
+        typeof data.division_code !== "string" ||
+        !/^\d{3}$/.test(data.class_code) ||
+        !/^\d{3}$/.test(data.division_code) ||
+        !Array.isArray(data.section_codes) ||
+        !data.section_codes.every(
+          code => typeof code === "string" &&
+                  /^\d{3}$/.test(code)
+        )) {
+      return unavailable;
+    }
+
+    return {
+      classCode: data.class_code,
+      divisionCode: data.division_code,
+      sections: data.section_codes.length
+        ? data.section_codes.join(", ")
+        : "All sections in division"
+    };
+  } catch {
+    return unavailable;
+  }
+}
+
 export default function ReviewerJournalContractsPage() {
   const navigate = useNavigate();
   const [phase, setPhase] = useState("loading");
@@ -69,7 +106,7 @@ export default function ReviewerJournalContractsPage() {
     const contractId = contract.contract_id;
 
     if (!window.confirm(
-      `Terminate your contract with ${contract.journal_name}?\n\n` +
+      `Terminate contract #${contractId} with ${contract.journal_name}?\n\n` +
       "The historical contract will be retained. You may negotiate a new agreement afterward."
     )) return;
 
@@ -134,7 +171,7 @@ export default function ReviewerJournalContractsPage() {
   }
 
   return (
-    <main className="max-w-4xl mx-auto p-6 space-y-6">
+    <main className="max-w-4xl mx-auto p-6 space-y-3">
       <h1 className="text-2xl font-bold">Manage Journal Contracts</h1>
 
       <p>
@@ -154,15 +191,40 @@ export default function ReviewerJournalContractsPage() {
 
       {phase === "ready" && contracts.map(contract => (
         <section key={contract.contract_id}
-          className="border rounded-lg p-5 space-y-3">
-          <h2 className="text-xl font-semibold">{contract.journal_name}</h2>
-          <p>Contract #{contract.contract_id}</p>
-          <p>Agreed percentage: {contract.agreed_percent}%</p>
-          <p>
-            Started: {contract.started_at
-              ? new Date(contract.started_at).toLocaleDateString()
-              : "Not recorded"}
-          </p>
+          style={{
+            padding: "12px 0",
+            borderBottom: "1px solid #d1d5db"
+          }}>
+          <h2 className="text-xl font-semibold"
+            style={{ margin: "0 0 8px" }}>
+            {contract.journal_name}
+          </h2>
+
+          <div style={{ lineHeight: 1.5, marginBottom: "8px" }}>
+            <div>Contract #{contract.contract_id}</div>
+            <div>
+              <strong>Dewey class:</strong>{" "}
+              {contractClassification(contract.categories_json).classCode}
+            </div>
+            <div>
+              <strong>Division:</strong>{" "}
+              {contractClassification(contract.categories_json).divisionCode}
+            </div>
+            <div>
+              <strong>Sections:</strong>{" "}
+              {contractClassification(contract.categories_json).sections}
+            </div>
+            <div>
+              <strong>Agreed percentage:</strong>{" "}
+              {contract.agreed_percent}%
+            </div>
+            <div>
+              <strong>Started:</strong>{" "}
+              {contract.started_at
+                ? new Date(contract.started_at).toLocaleDateString()
+                : "Not recorded"}
+            </div>
+          </div>
           <button
             type="button"
             disabled={busyId !== null}

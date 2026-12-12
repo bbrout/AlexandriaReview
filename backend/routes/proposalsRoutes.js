@@ -27,6 +27,9 @@ import {
 import { computeContractCategories } from "../lib/subjectCompatibility.js";
 // backend/routes/proposalsRoutes.js
 import express from "express";
+import {
+    submissionTitleForNotification
+} from '../lib/publication/metadata.js';
 import crypto from "crypto";
 import { ensureContractFromBlacklist as ensureContractTransactional } from "../lib/reviewerJournalContracts.js";
 
@@ -475,6 +478,7 @@ async function sendAuthorReviewerContractActiveEmail(contractId) {
        r.email AS reviewer_email,
        r.nickname AS reviewer_nickname,
        s.paper_original_name,
+       s.title_storage_path,
        j.name AS journal_name
      FROM author_reviewer_contracts arc
      JOIN authors a ON a.id = arc.author_id
@@ -504,14 +508,18 @@ const abstractUrl =
 const common = [
   `Contract #${c.contract_id} is now active.`,
   "",
-  `Submission: ${c.paper_original_name || "N/A"}`,
-  `Selected Journal: ${c.journal_name || "N/A"}`,
-  `Reviewer: ${c.reviewer_nickname || "Reviewer"}`,
-  `Agreed Amount: ${c.agreed_eth} ETH`,
-  `Turnaround Period: ${c.turnaround_days} days`,
-  `Maximum Revisions: ${c.max_revisions}`,
+  "Agreed contract terms:",
+  "",
+  `  • Submission: ${c.paper_original_name || "N/A"}`,
+  `  • Selected Journal: ${c.journal_name || "N/A"}`,
+  `  • Reviewer: ${c.reviewer_nickname || "Reviewer"}`,
+  `  • Agreed Amount: ${c.agreed_eth} ETH`,
+  `  • Turnaround Period: ${c.turnaround_days} days`,
+  `  • Maximum Revisions: ${c.max_revisions}`,
   "",
   "The Author and Reviewer have mutually agreed to enter into this review contract.",
+  "",
+  "Review obligations:",
   "",
   "The Reviewer will receive access to the submission immediately.",
   "",
@@ -520,42 +528,64 @@ const common = [
   "1. Submit a review and forward the submission and review to the selected Journal; or",
   "2. Request revisions from the Author.",
   "",
+  "Revision obligations:",
+  "",
   `If revisions are requested, the Author shall respond within ${c.turnaround_days} days.`,
   "",
   `This review and revision cycle may continue up to a maximum of ${c.max_revisions} revisions.`,
   "",
+  "Final review and publication:",
+  "",
   "The Reviewer may end the cycle at any time by preparing a final review. The final review becomes permanently attached to the submission and is forwarded together with the submission to the Journal selected by the Author.",
   "",
-  "The Author may cancel this contract at any time before the final review is completed.",
-  "",
   "If the submission is forwarded to the selected Journal, the agreed compensation will be released according to the terms of the contract.",
+  "",
+  "Cancellation and termination:",
+  "",
+  "The Author may cancel this contract at any time before the final review is completed.",
   "",
   "If the Reviewer fails to meet a contractual deadline, the contract will be terminated, all locked funds will be returned to the Author, and the Author and Reviewer will be blacklisted from each other.",
   "",
   "If the Author fails to meet a contractual deadline or cancels the contract, the contract will be terminated. Compensation for completed work may be released to the Reviewer, with any remaining funds returned to the Author.",
   "",
+  "Document retention:",
+  "",
   "Back up all submissions, reviews, and revisions. Alexandria Review does not permanently store submission files after contract completion.",
   "",
   "No response is required to this email.",
-  "",
-  "Sincerely,",
-  "Alexandria Review",
 ].join("\n");
+  const signature = ["Sincerely,", "Alexandria Review"].join("\n");
+
   if (c.author_email) {
-    await sendMail(c.author_email, subject, common);
+    const authorBody = [common, "", signature].join("\n");
+    await sendMail(c.author_email, subject, authorBody);
   }
 
 if (c.reviewer_email) {
+  const manuscriptTitle = submissionTitleForNotification(
+    c.title_storage_path
+  );
+
+  const submissionLine =
+    `  • Submission: ${c.paper_original_name || "N/A"}`;
+
+  const reviewerCommon = common.replace(
+    submissionLine,
+    () => `${submissionLine}\n  • Title: ${manuscriptTitle}`
+  );
+
   const reviewerBody = [
-    common,
+    reviewerCommon,
     "",
-    "Download Links",
+    "Download links:",
     "",
     "Abstract:",
     abstractUrl,
     "",
     "Submission:",
     submissionUrl,
+    "",
+    signature,
   ].join("\n");
 
   await sendMail(c.reviewer_email, subject, reviewerBody);

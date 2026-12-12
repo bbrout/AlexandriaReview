@@ -219,6 +219,48 @@ export function pdfToText(pdfPath) {
     }
 }
 
+export function extractSubmissionTitle(
+    titlePath,
+    extractText = pdfToText
+) {
+    return normalizeTitle(
+        stripKnownHeading(
+            extractText(titlePath),
+            'Submission Title'
+        )
+    );
+}
+
+export function submissionTitleForNotification(storagePath) {
+    try {
+        const uploadRoot = process.env.UPLOAD_ROOT
+            ? path.resolve(process.env.UPLOAD_ROOT)
+            : '/var/lib/alexandria-review/uploads';
+
+        const titlePath = resolveMetadataPdf(
+            uploadRoot,
+            storagePath
+        );
+
+        const title = extractSubmissionTitle(titlePath);
+
+        if (!title) {
+            throw new PublicationMetadataError(
+                'publication_empty_title'
+            );
+        }
+
+        return title;
+    } catch (err) {
+        console.warn(
+            '[notification] manuscript title unavailable',
+            { code: err.code || 'title_extraction_failed' }
+        );
+
+        return 'Not available';
+    }
+}
+
 export function preparePublicationMetadata({
     record,
     uploadRoot,
@@ -247,12 +289,7 @@ export function preparePublicationMetadata({
         record.abstract_storage_path
     );
 
-    const title = normalizeTitle(
-        stripKnownHeading(
-            extractText(titlePath),
-            'Submission Title'
-        )
-    );
+    const title = extractSubmissionTitle(titlePath, extractText);
 
     const abstract = normalizeParagraphs(
         stripKnownHeading(

@@ -335,11 +335,12 @@ const executeDeletion = async () => {
               </button>
             </div>
 
-<div className="rounded-xl border bg-white p-4 shadow-sm mb-6">
+<div className="rounded-xl border bg-white p-4 shadow-sm mb-6"
+     style={{ marginTop: "24px", marginBottom: "24px" }}>
   <h2 className="text-xl font-semibold mb-4">
     Publication and Settlement Status
   </h2>
-  <ContractStatusList contracts={contractStatuses} />
+  <ContractStatusList contracts={contractStatuses} compact />
 </div>
 
 {/* Author submissions */}
@@ -360,32 +361,57 @@ const executeDeletion = async () => {
 
   {submissions.length > 0 && (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm text-left">
+      <table
+        className="w-full text-sm text-left"
+        style={{
+          width: "100%",
+          borderCollapse: "collapse",
+          textAlign: "left"
+        }}
+      >
         <thead className="border-b bg-gray-50">
           <tr>
-            <th className="p-2">Manuscript</th>
-            <th className="p-2">Status</th>
-            <th className="p-2">Date</th>
-            <th className="p-2">Actions</th>
+            <th className="p-2" style={{
+              padding: "8px 12px",
+              textAlign: "left",
+              borderBottom: "1px solid #9ca3af"
+            }}>Manuscript</th>
+            <th className="p-2" style={{
+              padding: "8px 12px",
+              textAlign: "left",
+              borderBottom: "1px solid #9ca3af"
+            }}>Status</th>
+            <th className="p-2" style={{
+              padding: "8px 12px",
+              textAlign: "left",
+              borderBottom: "1px solid #9ca3af"
+            }}>Date</th>
+            <th className="p-2" style={{
+              padding: "8px 12px",
+              textAlign: "left",
+              borderBottom: "1px solid #9ca3af"
+            }}>Actions</th>
           </tr>
         </thead>
         <tbody>
           {submissions.map((s) => (
-            <tr key={s.id} className="border-b">
-              <td className="p-2">
+            <tr key={s.id} className="border-b"
+                style={{ borderBottom: "1px solid #e5e7eb" }}>
+              <td className="p-2" style={{ padding: "6px 12px" }}>
                 {s.paper_original_name || `Submission ${s.id}`}
               </td>
-              <td className="p-2 capitalize">
+              <td className="p-2 capitalize"
+                  style={{ padding: "6px 12px" }}>
                 {s.status?.replaceAll("_", " ")}
               </td>
-              <td className="p-2">
+              <td className="p-2" style={{ padding: "6px 12px" }}>
                 {s.status === "published" && s.published_at
                   ? s.published_at.slice(0, 10)
                   : s.created_at
                     ? new Date(s.created_at).toLocaleDateString()
                     : "—"}
               </td>
-<td className="p-2">
+<td className="p-2" style={{ padding: "6px 12px" }}>
   {Boolean(Number(s.can_delete)) && (
 <button
   type="button"

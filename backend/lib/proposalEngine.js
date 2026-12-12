@@ -3,7 +3,11 @@
 import {
   normalizeClassification
 } from "./services/journal-classification.js";
-import { buildReviewerProposalEmail } from "./emailTemplates.js";
+import {
+  buildReviewerProposalEmail,
+  reviewerJournalProposalPolicy,
+  formatProposalStatistics
+} from "./emailTemplates.js";
 
 /**
  * Read committed proposal tokens and notify reviewer and journal.
@@ -19,6 +23,49 @@ import { buildReviewerProposalEmail } from "./emailTemplates.js";
  * }} opts
  */
 // backend/lib/proposalEngine.js
+
+
+async function loadProposalStatistics(db, party, id) {
+  if (!["reviewer", "journal"].includes(party)) {
+    throw new Error("invalid_statistics_party");
+  }
+
+  const column = party === "reviewer"
+    ? "reviewer_id" : "journal_id";
+
+  const [rows] = await db.query(`
+    SELECT
+      COUNT(*) AS total_proposals,
+      SUM(CASE WHEN status = 'active'
+        AND released_at IS NULL
+        THEN 1 ELSE 0 END) AS active_matches,
+      SUM(CASE WHEN status = 'blacklisted'
+        AND status_reason IN ('R_rejected', 'J_rejected')
+        THEN 1 ELSE 0 END) AS proposals_rejected,
+      SUM(CASE WHEN status = 'blacklisted'
+        AND status_reason = 'proposal_expired'
+        THEN 1 ELSE 0 END) AS proposals_expired,
+      SUM(CASE WHEN status = 'blacklisted'
+        AND released_at IS NULL
+        THEN 1 ELSE 0 END) AS blacklists_initiated,
+      MIN(created_at) AS created_at,
+      MAX(last_status_at) AS updated_at
+    FROM reviewer_journal_blacklist
+    WHERE ${column} = ?
+  `, [id]);
+
+  const r = rows[0] || {};
+
+  return {
+    active_matches: Number(r.active_matches || 0),
+    total_proposals: Number(r.total_proposals || 0),
+    proposals_rejected: Number(r.proposals_rejected || 0),
+    proposals_expired: Number(r.proposals_expired || 0),
+    blacklists_initiated: Number(r.blacklists_initiated || 0),
+    created_at: r.created_at || "",
+    updated_at: r.updated_at || ""
+  };
+}
 
 export async function createProposalAndSendEmails(db, opts) {
   const {
@@ -141,34 +188,8 @@ export async function createProposalAndSendEmails(db, opts) {
   const orcidId       = reviewerRow.orcidId || null;
   const orcidUrl      = orcidId ? `https://orcid.org/${orcidId}` : null;
 
-  // --- 2b. Reviewer market stats ---------------------------------------------
-  const [rmRows] = await db.query(
-    `
-      SELECT
-        active_matches,
-        total_proposals,
-        proposals_rejected,
-        proposals_expired,
-        blacklists_initiated,
-        created_at,
-        updated_at
-      FROM reviewer_market_stats
-      WHERE reviewer_id = ?
-      LIMIT 1
-    `,
-    [reviewerId]
-  );
-
-  const r = rmRows[0] || {};
-  const reviewerMarketStats = {
-    active_matches:       Number(r.active_matches || 0),
-    total_proposals:      Number(r.total_proposals || 0),
-    proposals_rejected:   Number(r.proposals_rejected || 0),
-    proposals_expired:    Number(r.proposals_expired || 0),
-    blacklists_initiated: Number(r.blacklists_initiated || 0),
-    created_at:           r.created_at || "",
-    updated_at:           r.updated_at || "",
-  };
+  const reviewerMarketStats =
+    await loadProposalStatistics(db, "reviewer", reviewerId);
 
   const [jourRows] = await db.query(
     `
@@ -189,33 +210,8 @@ export async function createProposalAndSendEmails(db, opts) {
   const journalContactEmail =
     jourRow.contactEmail || null;
 
-  // --- 3. Compute simple stats for this journal ----------------------------
-  const [statRows] = await db.query(
-    `
-      SELECT
-        COUNT(*) AS total_proposals,
-        SUM(CASE WHEN status = 'active'
-          AND released_at IS NULL THEN 1 ELSE 0 END) AS active_matches,
-        SUM(CASE WHEN status = 'blacklisted'
-          AND released_at IS NULL THEN 1 ELSE 0 END) AS blacklists_initiated,
-        MIN(created_at) AS created_at,
-        MAX(created_at) AS updated_at
-      FROM reviewer_journal_blacklist
-      WHERE journal_id = ?
-    `,
-    [journalId]
-  );
-
-  const s = statRows[0] || {};
-  const stats = {
-    active_matches:        Number(s.active_matches || 0),
-    total_proposals:       Number(s.total_proposals || 0),
-    proposals_rejected:    Number(s.blacklists_initiated || 0),
-    proposals_expired:     0, // sweeper later
-    blacklists_initiated:  Number(s.blacklists_initiated || 0),
-    created_at:            s.created_at || "",
-    updated_at:            s.updated_at || "",
-  };
+  const stats =
+    await loadProposalStatistics(db, "journal", journalId);
 
   // --- 4. Build URLs for reviewer email ------------------------------------
   const reviewerAcceptUrl =
@@ -231,6 +227,8 @@ export async function createProposalAndSendEmails(db, opts) {
     stats,
     acceptUrl: reviewerAcceptUrl,
     rejectUrl: reviewerRejectUrl,
+    classificationText,
+    agreedPercent,
   });
 
   // --- 5. If we don’t have sendMail yet, stop after tokens are saved -------
@@ -247,13 +245,7 @@ export async function createProposalAndSendEmails(db, opts) {
     await sendMail(
       reviewerEmail,
       subject,
-      [
-        text,
-        "",
-        "Negotiated contract terms:",
-        classificationText,
-        `Agreed percentage of author fee to journal: ${agreedPercent}%.`
-      ].join("\n")
+      text
     );
     console.log(
       "[proposalEngine] sent reviewer proposal email",
@@ -281,17 +273,15 @@ export async function createProposalAndSendEmails(db, opts) {
       : `Reviewer ORCID: (not provided)`,
     ``,
     `Reviewer market history on Alexandria Review:`,
-    `  • Active matches:       ${reviewerMarketStats.active_matches}`,
-    `  • Total proposals:      ${reviewerMarketStats.total_proposals}`,
-    `  • Proposals rejected:   ${reviewerMarketStats.proposals_rejected}`,
-    `  • Proposals expired:    ${reviewerMarketStats.proposals_expired}`,
-    `  • Blacklists initiated: ${reviewerMarketStats.blacklists_initiated}`,
+    ...formatProposalStatistics(reviewerMarketStats),
     ``,
+    `Negotiated contract terms:`,
     classificationText,
-    ``,
     `Agreed percentage of author fee to journal: ${agreedPercent}%.`,
     ``,
-    `Within 24 hours, you may accept or reject this proposal using the links below:`,
+    ...reviewerJournalProposalPolicy,
+    ``,
+    `Please record your decision using the links below:`,
     ``,
     `ACCEPT:`,
     `${journalAcceptUrl}`,
@@ -299,7 +289,7 @@ export async function createProposalAndSendEmails(db, opts) {
     `REJECT:`,
     `${journalRejectUrl}`,
     ``,
-    `If you did not expect this email or believe it was sent in error, you can safely ignore it.`,
+    `If you believe this proposal was created in error, please contact Alexandria Review promptly.`,
     ``,
     `Sincerely,`,
     `Alexandria Review`,

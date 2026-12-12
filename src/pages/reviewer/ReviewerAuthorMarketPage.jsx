@@ -156,6 +156,17 @@ export default function ReviewerAuthorMarketPage() {
           return;
         }
 
+        if (json?.error === "reviewer_journal_classification_required") {
+          setFieldError(
+            "You do not currently hold an active journal contract covering " +
+            "your offered classification. Please establish a compatible " +
+            "contract through the Reviewer-Journal Market before entering " +
+            "the Author Market."
+          );
+          setSaving(false);
+          return;
+        }
+
         setFieldError(`Failed to publish ask (status ${status ?? "?"}). ${json?.error || ""}`);
         setSaving(false);
         return;

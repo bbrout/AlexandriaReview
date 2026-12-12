@@ -16,13 +16,16 @@ function safePublicationUrl(value) {
   }
 }
 
-export default function ContractStatusList({ contracts = [] }) {
+export default function ContractStatusList({ contracts = [], compact = false }) {
   if (!contracts.length) {
     return <p>No contract status records found.</p>;
   }
 
   return (
-    <div className="space-y-3 my-4">
+    <div
+      className="space-y-3 my-4"
+      style={compact ? { margin: "8px 0" } : undefined}
+    >
       {contracts.map(contract => {
         const url = contract.publication_verified
           ? safePublicationUrl(contract.publication_url)
@@ -32,17 +35,32 @@ export default function ContractStatusList({ contracts = [] }) {
           <section
             key={contract.contract_id}
             className="rounded border bg-white p-4"
+            style={compact ? {
+              padding: "12px 0",
+              margin: 0,
+              borderBottom: "1px solid #d1d5db",
+              lineHeight: 1.5
+            } : undefined}
           >
-            <h3 className="font-semibold">
+            <h3
+              className="font-semibold"
+              style={compact ? { margin: "0 0 6px" } : undefined}
+            >
               Contract #{contract.contract_id}
             </h3>
 
-            <p>{contract.paper_original_name || "Submission"}</p>
+            <p style={compact ? { margin: "0 0 4px" } : undefined}>
+              {compact && <strong>Manuscript: </strong>}
+              {contract.paper_original_name || "Submission"}
+            </p>
 
-            <p>Contract: {contract.contract_status}</p>
+            <p style={compact ? { margin: 0 } : undefined}>
+              {compact ? <strong>Contract: </strong> : "Contract: "}
+              {contract.contract_status}
+            </p>
 
-            <p>
-              Review: {
+            <p style={compact ? { margin: 0 } : undefined}>
+              {compact ? <strong>Review: </strong> : "Review: "}{
                 contract.final_review_recorded
                   ? contract.review_outcome
                   : contract.revision_pending
@@ -51,16 +69,16 @@ export default function ContractStatusList({ contracts = [] }) {
               }
             </p>
 
-            <p>
-              Publication: {
+            <p style={compact ? { margin: 0 } : undefined}>
+              {compact ? <strong>Publication: </strong> : "Publication: "}{
                 contract.publication_verified
                   ? "Verified"
                   : contract.publication_status || "Not started"
               }
             </p>
 
-            <p>
-              Settlement: {
+            <p style={compact ? { margin: 0 } : undefined}>
+              {compact ? <strong>Settlement: </strong> : "Settlement: "}{
                 contract.settlement_completed
                   ? "Completed"
                   : contract.settlement_status || "Not started"
@@ -80,6 +98,10 @@ export default function ContractStatusList({ contracts = [] }) {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-700 underline"
+                style={compact ? {
+                  display: "inline-block",
+                  marginTop: "4px"
+                } : undefined}
               >
                 View published article
               </a>

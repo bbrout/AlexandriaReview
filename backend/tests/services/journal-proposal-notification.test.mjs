@@ -46,7 +46,7 @@ function fixture(options = {}) {
             }
 
             if (sql.includes('FROM reviewer_market_stats')) {
-                return [[]];
+                throw new Error('Obsolete statistics query');
             }
 
             if (sql.includes('FROM journals')) {
@@ -58,7 +58,19 @@ function fixture(options = {}) {
             }
 
             if (sql.includes('COUNT(*)')) {
-                return [[{}]];
+                assert.match(sql, /FROM reviewer_journal_blacklist/);
+
+                if (sql.includes('WHERE reviewer_id = ?')) {
+                    assert.deepEqual(params, [16]);
+                    return [[options.reviewerStats || {}]];
+                }
+
+                if (sql.includes('WHERE journal_id = ?')) {
+                    assert.deepEqual(params, [7]);
+                    return [[options.journalStats || {}]];
+                }
+
+                throw new Error('Unexpected statistics identity');
             }
 
             throw new Error('Unexpected SQL: ' + sql);
@@ -222,3 +234,101 @@ test('notification without mail transport does not mutate database', async () =>
     assert.ok(f.queries.length > 0);
 });
 
+
+test('both emails state the correct mutual blacklist policy', async () => {
+    const f = fixture();
+
+    await createProposalAndSendEmails(f.db, f.args);
+
+    for (const email of f.emails) {
+        assert.match(email.text,
+            /24 hours from proposal creation/);
+
+        assert.match(email.text,
+            /If both parties accept within 24 hours/);
+
+        assert.match(email.text,
+            /If either party rejects.*BLACKLISTED/);
+
+        assert.match(email.text,
+            /If either party fails to accept within 24 hours.*BLACKLISTED/);
+
+        assert.doesNotMatch(email.text,
+            /treated as ACCEPTED|safely ignore|No action will be taken/i);
+    }
+});
+
+test('negotiated terms precede decision links in both emails', async () => {
+    const f = fixture();
+
+    await createProposalAndSendEmails(f.db, f.args);
+
+    for (const email of f.emails) {
+        const terms = email.text.indexOf('Dewey class:');
+        const commission = email.text.indexOf('12.00%');
+        const accept = email.text.indexOf('ACCEPT:');
+        const reject = email.text.indexOf('REJECT:');
+        const signature = email.text.indexOf('Sincerely,');
+
+        assert.ok(terms >= 0);
+        assert.ok(commission > terms);
+        assert.ok(accept > commission);
+        assert.ok(reject > accept);
+        assert.ok(signature > reject);
+    }
+});
+
+test('each party receives the other party statistics', async () => {
+    const f = fixture({
+        reviewerStats: {
+            active_matches: '2',
+            total_proposals: '17',
+            proposals_rejected: '3',
+            proposals_expired: '4',
+            blacklists_initiated: '7'
+        },
+        journalStats: {
+            active_matches: '5',
+            total_proposals: '29',
+            proposals_rejected: '6',
+            proposals_expired: '8',
+            blacklists_initiated: '14'
+        }
+    });
+
+    await createProposalAndSendEmails(f.db, f.args);
+
+    const reviewerEmail = f.emails[0].text;
+    const journalEmail = f.emails[1].text;
+
+    assert.match(reviewerEmail, /Active matches:\s+5\b/);
+    assert.match(reviewerEmail, /Total proposals:\s+29\b/);
+    assert.match(reviewerEmail, /Proposals rejected:\s+6\b/);
+    assert.match(reviewerEmail, /Proposals expired:\s+8\b/);
+    assert.match(reviewerEmail, /Blacklisted relationships:\s+14\b/);
+
+    assert.match(journalEmail, /Active matches:\s+2\b/);
+    assert.match(journalEmail, /Total proposals:\s+17\b/);
+    assert.match(journalEmail, /Proposals rejected:\s+3\b/);
+    assert.match(journalEmail, /Proposals expired:\s+4\b/);
+    assert.match(journalEmail, /Blacklisted relationships:\s+7\b/);
+});
+
+test('statistics distinguish rejection from expiration', async () => {
+    const f = fixture();
+
+    await createProposalAndSendEmails(f.db, f.args);
+
+    const aggregates = f.queries.filter(
+        q => q.sql.includes('COUNT(*)')
+    );
+
+    assert.equal(aggregates.length, 2);
+
+    for (const { sql } of aggregates) {
+        assert.match(sql, /'R_rejected', 'J_rejected'/);
+        assert.match(sql, /status_reason = 'proposal_expired'/);
+        assert.match(sql, /released_at IS NULL/);
+        assert.match(sql, /MAX\(last_status_at\)/);
+    }
+});

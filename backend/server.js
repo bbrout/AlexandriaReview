@@ -36,7 +36,7 @@ import session from 'express-session';
 import cors from 'cors';
 import mysql from 'mysql2';
 import dotenv from 'dotenv';
-import nodemailer from 'nodemailer';
+import { createMailer } from './lib/mailer.js';
 import crypto from 'crypto';
 import fetch from 'node-fetch';
 
@@ -208,24 +208,7 @@ db.getConnection((err, conn) => {
 });
 
 // ===== mailer =====
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT || 587),
-  secure: Number(process.env.SMTP_PORT) === 465,
-  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-});
-transporter.verify((err) => {
-  if (err) console.error('[MAIL:verify:error]', err.message);
-  else console.log('[MAIL:verify] SMTP ready');
-});
-const sendMail = async (to, subject, text) => {
-  try {
-    const info = await transporter.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, to, subject, text });
-    console.log('[MAIL:sent]', info.messageId);
-  } catch (err) {
-    console.error('[MAIL:error]', err.message);
-  }
-};
+const { sendMail } = createMailer();
 
 // ===== sessions =====
 const BASE_URL = process.env.BASE_URL || 'https://alexandriareview.org';

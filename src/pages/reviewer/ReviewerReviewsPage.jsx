@@ -111,35 +111,42 @@ export default function ReviewerReviewsPage() {
               borderRadius: 8,
               padding: 16,
               marginBottom: 16,
+              lineHeight: 1.5,
             }}
           >
-            <h2>Contract #{c.contract_id}</h2>
+            <h2 style={{ margin: "0 0 8px" }}>Contract #{c.contract_id}</h2>
 
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Submission:</strong> {c.paper_original_name || "N/A"}
             </p>
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Journal:</strong> {c.journal_name || "N/A"}
             </p>
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Agreed Amount:</strong> {c.agreed_eth} ETH
             </p>
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Turnaround:</strong> {c.turnaround_days} days
             </p>
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Maximum Revisions:</strong> {c.max_revisions}
             </p>
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Current Revision:</strong> {c.current_revision}
             </p>
-            <p>
+            <p style={{ margin: 0 }}>
               <strong>Review Due:</strong>{" "}
               {c.review_due_at
                 ? new Date(c.review_due_at).toLocaleString()
                 : "N/A"}
             </p>
 
+            <div style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 8,
+              marginTop: 12
+            }}>
             <button
               disabled={
                 !contractStatuses.find(
@@ -165,14 +172,15 @@ export default function ReviewerReviewsPage() {
              >
                Upload Final Review
             </button>
+            </div>
 
           </section>
         ))
       )}
 
-      <h2>Publication and Settlement Status</h2>
+      <h2 style={{ margin: "24px 0 8px" }}>Publication and Settlement Status</h2>
 
-      <ContractStatusList contracts={contractStatuses} />
+      <ContractStatusList contracts={contractStatuses} compact />
 
       <button onClick={() => navigate("/reviewer-dashboard")}>
         Back to Dashboard
